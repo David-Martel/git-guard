@@ -73,6 +73,20 @@ pending independent review. SHA-256 of the test file is
 SHA-256 of the hook is
 `8f82d6d3c7732b9db572cf4562ea6d374e7aa431a4cde9412a58593296e04aad`.
 
+### Pushed-range history traversal
+
+The [pre-push hook](../hooks/pre-push) reads up to 501 commits in the
+destination-relative range. Through 500 commits it uses that list directly.
+For a larger range it counts all new commits for the diagnostic and scans
+the same newest 500. A failed traversal blocks the push before scanning.
+
+The [range controls](../tests/40-prepush-content-and-bare.t.sh) exercise
+empty, below-cap, exact-cap, and larger ranges and failures in either
+traversal. Independent review is pending. The control file SHA-256 is
+`43b3abe48ba0aed0a59675b84ab377b9c11e2cb86a03d570de97a2af2223b0b3`.
+The hook SHA-256 is
+`0909082baac65a63d75b45019e4144eaaf4cae6a2a87b7a205235535776758c5`.
+
 ### Bypass / escape hatches (documented, not accidental)
 - `LEFTHOOK=0 git commit …` — short-circuits the stub BEFORE the git-guard block
   (so it skips secret-scan AND QA). Conscious bypass.

@@ -240,16 +240,27 @@ git_guard_scan_pushed() {
      [ -z "$(printf '%s\n' "$_gg_push_urls" | grep -Fvx -- "$_gg_fetch_urls")" ]; then
     _gg_remote_name="$1"
   fi
+  # One extra commit distinguishes a full page from overflow. Count the
+  # complete range only when the over-cap diagnostic needs the exact total.
   # shellcheck disable=SC2086  # word-split lists of full commit ids
-  if ! _gg_total="$(git_guard_new_commits --count $_gg_tips --not $_gg_known)" ||
-     ! _gg_commits="$(git_guard_new_commits --max-count="$git_guard_scan_cap" $_gg_tips --not $_gg_known)"; then
+  if ! _gg_commits="$(git_guard_new_commits --max-count="$((git_guard_scan_cap + 1))" $_gg_tips --not $_gg_known)" ||
+     {
+       set -- $_gg_commits
+       [ "$#" -gt "$git_guard_scan_cap" ] &&
+         ! _gg_total="$(git_guard_new_commits --count $_gg_tips --not $_gg_known)"
+     }; then
     printf '%s\n' "git-guard BLOCK: cannot list the commits this push publishes, so they cannot be scanned. Do NOT use --no-verify." >&2
     return 1
   fi
-  [ "$_gg_total" -gt 0 ] || return 0
-  if [ "$_gg_total" -gt "$git_guard_scan_cap" ]; then
+  [ "$#" -gt 0 ] || return 0
+  if [ "$#" -gt "$git_guard_scan_cap" ]; then
     printf 'git-guard pre-push: %s new commits; scanning the newest %s for secrets.\n' \
       "$_gg_total" "$git_guard_scan_cap" >&2
+    # Command substitution stripped the trailing newline. Remove just the
+    # sentinel regardless of the commit hash width.
+    _gg_newline='
+'
+    _gg_commits=${_gg_commits%"$_gg_newline"*}
   fi
   # shellcheck disable=SC2086  # git rev-list emits full commit ids; the scanner validates each
   sh "$git_guard_hook_dir/common/secret_scan.sh" --commits $_gg_commits
