@@ -57,6 +57,22 @@ QA semantics (including intentional git-guard QA disabling), and this change doe
 not enable or rewrite them. Post-commit identity and Agent trailer handling stay
 separate from software QA provider selection.
 
+### Partial-staging warning
+
+The [pre-commit hook](../hooks/pre-commit) compares Git's complete path
+lines byte-for-byte in one pass and prints the overlapping paths in staged
+order. Git quotes embedded newlines. Spaces and shell metacharacters stay on
+their original path line. The advisory stays quiet if a diff is empty or the
+diff or comparison fails.
+
+The `t_case_gate_controls` [partial-staging cases](../tests/28-gate-controls.t.sh)
+check the exact warning path, disjoint edits, empty diffs and partial output
+from a failed diff or comparison. The changed selector is **UNREVIEWED**
+pending independent review. SHA-256 of the test file is
+`677c26dbd1d59f763549ff8fa17cce3a894cfca5aa636c75ddb7fff23b3977df`.
+SHA-256 of the hook is
+`8f82d6d3c7732b9db572cf4562ea6d374e7aa431a4cde9412a58593296e04aad`.
+
 ### Bypass / escape hatches (documented, not accidental)
 - `LEFTHOOK=0 git commit …` — short-circuits the stub BEFORE the git-guard block
   (so it skips secret-scan AND QA). Conscious bypass.

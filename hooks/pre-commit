@@ -85,22 +85,23 @@ esac
 
 # 5. Partial-staging WARNING (non-blocking): files staged that ALSO have unstaged
 #    edits are a stash hazard (a downstream stash can hide/restore the wrong
-#    version). POSIX-safe overlap (no process substitution).
-git_guard_staged="$(git diff --cached --name-only --diff-filter=ACMR 2>/dev/null)"
-git_guard_unstaged="$(git diff --name-only --diff-filter=ACMR 2>/dev/null)"
+#    version). Git quotes embedded newlines, so an empty line separates the
+#    lists. Match the exact lines in staged order in one awk process.
 git_guard_overlap=""
-if [ -n "$git_guard_staged" ] && [ -n "$git_guard_unstaged" ]; then
-  git_guard_overlap="$(printf '%s\n' "$git_guard_staged" \
-    | { while IFS= read -r f; do
-          [ -n "$f" ] || continue
-          if printf '%s\n' "$git_guard_unstaged" | grep -qxF -- "$f"; then
-            printf '%s\n' "$f"
-          fi
-        done; })"
+if git_guard_staged="$(git diff --cached --name-only --diff-filter=ACMR 2>/dev/null)" &&
+   [ -n "$git_guard_staged" ] &&
+   git_guard_unstaged="$(git diff --name-only --diff-filter=ACMR 2>/dev/null)" &&
+   [ -n "$git_guard_unstaged" ]; then
+  git_guard_overlap="$(printf '%s\n\n%s\n' "$git_guard_unstaged" "$git_guard_staged" |
+    LC_ALL=C awk '
+      $0 == "" { staged = 1; next }
+      !staged { unstaged["/" $0] = 1; next }
+      ("/" $0) in unstaged { print "  " $0 }
+    ')" || git_guard_overlap=""
 fi
 if [ -n "$git_guard_overlap" ]; then
   printf '%s\n' "git-guard WARN: these files are staged but ALSO have unstaged edits — a stash may hide/restore the wrong version. Stage or stash before committing: (non-blocking)" >&2
-  printf '  %s\n' $git_guard_overlap >&2
+  printf '%s\n' "$git_guard_overlap" >&2
 fi
 
 # 6. Optional downstream hook chaining. git-guard is ADDITIVE: if the repo (or
