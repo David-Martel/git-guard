@@ -50,7 +50,101 @@ t_pc_not() { ! "$@" >/dev/null 2>&1; }
 
 t_pc_receipt_re='^git-guard pre-push [^ :]+: [0-9]+ ref\(s\) checked$'
 
+# Exercise the real hook with native Git, record its traversal and scanner
+# arguments, and let the existing controls below exercise the real scanner.
+t_pc_walk_controls() {
+  _pc_repo="$1"
+  _pc_walk="$2/walk"
+  _pc_git="$(command -v git)" || { t_fail "walk controls: locate Git"; return 1; }
+  mkdir -p "$_pc_walk/bin" "$_pc_walk/hooks/common" &&
+    cp "$GG_ROOT/hooks/pre-push" "$_pc_walk/hooks/pre-push" &&
+    cp "$GG_ROOT/VERSION" "$_pc_walk/VERSION" || {
+      t_fail "walk controls: prepare hook fixture"
+      return 1
+    }
+  cat > "$_pc_walk/bin/git" <<'SH'
+#!/bin/sh
+if [ "${1:-}" = rev-list ]; then
+  printf '%s\n' "$2" >> "$GG_PC_WALK/walked"
+  if [ "$2" = "$GG_PC_FAIL" ]; then
+    # A failed read can already have written a partial result.
+    "$GG_PC_GIT" "$@" || exit $?
+    exit 7
+  fi
+fi
+exec "$GG_PC_GIT" "$@"
+SH
+  cat > "$_pc_walk/hooks/common/secret_scan.sh" <<'SH'
+#!/bin/sh
+printf '%s\n' "$@" > "$GG_PC_WALK/scanned"
+SH
+  chmod +x "$_pc_walk/bin/git" || { t_fail "walk controls: install Git recorder"; return 1; }
+  _pc_old="$(git -C "$_pc_repo" rev-parse main)" || { t_fail "walk controls: resolve base"; return 1; }
+  for _pc_case in empty below equal over walk-fault count-fault; do
+    _pc_fail=""
+    case "$_pc_case" in
+      empty) _pc_source=main; _pc_limit=0 ;;
+      below|walk-fault) _pc_source=many~500; _pc_limit=2 ;;
+      equal) _pc_source=many~2; _pc_limit=500 ;;
+      over|count-fault) _pc_source=many; _pc_limit=500 ;;
+    esac
+    case "$_pc_case" in
+      walk-fault) _pc_fail=--max-count=501 ;;
+      count-fault) _pc_fail=--count ;;
+    esac
+    _pc_tip="$(git -C "$_pc_repo" rev-parse "$_pc_source")" || {
+      t_fail "walk controls: resolve $_pc_source"
+      return 1
+    }
+    rm -f "$_pc_walk/scanned"
+    : > "$_pc_walk/walked"
+    printf '%s %s %s %s\n' refs/heads/many "$_pc_tip" refs/heads/many "$_pc_old" > "$_pc_walk/refs"
+    (
+      cd "$_pc_repo" || exit 1
+      PATH="$_pc_walk/bin:$PATH" GG_PC_GIT="$_pc_git" GG_PC_WALK="$_pc_walk" GG_PC_FAIL="$_pc_fail" \
+        sh "$_pc_walk/hooks/pre-push" "$_pc_walk/destination" "$_pc_walk/destination" < "$_pc_walk/refs"
+    ) > "$_pc_walk/output" 2>&1
+    _pc_rc=$?
+    printf '%s\n' --max-count=501 > "$_pc_walk/walk-expected"
+    case "$_pc_case" in
+      over|count-fault) printf '%s\n' --count >> "$_pc_walk/walk-expected" ;;
+    esac
+    t_pc_check "walk $_pc_case: exact Git traversal count and options" \
+      cmp -s "$_pc_walk/walk-expected" "$_pc_walk/walked"
+    if [ -n "$_pc_fail" ]; then
+      t_expect_rc 1 "$_pc_rc" "walk $_pc_case: a failed traversal blocks the push"
+      t_pc_check "walk $_pc_case: refusal identifies the unreadable list" \
+        grep -q 'cannot list the commits this push publishes' "$_pc_walk/output"
+      t_pc_check "walk $_pc_case: never passes partial results to the scanner" [ ! -e "$_pc_walk/scanned" ]
+      continue
+    fi
+    t_expect_rc 0 "$_pc_rc" "walk $_pc_case: clean range passes"
+    if [ "$_pc_limit" -gt 0 ]; then
+      printf '%s\n' --commits > "$_pc_walk/scan-expected"
+      git -C "$_pc_repo" rev-list --max-count="$_pc_limit" "$_pc_tip" --not "$_pc_old" >> "$_pc_walk/scan-expected" || {
+        t_fail "walk controls: read expected commit list"
+        return 1
+      }
+      t_pc_check "walk $_pc_case: scanner receives the same commits in order" \
+        cmp -s "$_pc_walk/scan-expected" "$_pc_walk/scanned"
+    else
+      t_pc_check "walk $_pc_case: scanner is not invoked" [ ! -e "$_pc_walk/scanned" ]
+    fi
+    if [ "$_pc_case" = over ]; then
+      t_pc_check "walk $_pc_case: diagnostic reports the exact total" \
+        grep -q '502 new commits; scanning the newest 500' "$_pc_walk/output"
+    else
+      t_pc_check "walk $_pc_case: no overflow diagnostic" \
+        t_pc_not grep -q 'new commits; scanning the newest' "$_pc_walk/output"
+    fi
+  done
+}
+
 t_case_prepush_content_and_bare() {
+  # Protects: equivalent pushed-range scan selection after reducing history walks.
+  # Detects: wrong cap, reordered commits, missing diagnostics, and incomplete reads passing.
+  # Needs: local Git and the isolated fixture recorder.
+  # Breadcrumb: hooks/pre-push git_guard_scan_pushed.
   t_begin "40 pre-push: pushed-range secret scan, bare-repository refusal, receipt"
   pc_dir="$(mktemp -d "$GG_T_TMPROOT/prepush40.XXXXXX")" || { t_fail "mktemp"; return 1; }
   log="$pc_dir/push.log"
@@ -126,6 +220,7 @@ t_case_prepush_content_and_bare() {
     printf 'M 100644 inline many.txt\ndata %s\n%s\n' "$((${#body} + 1))" "$body"
     i=$((i + 1))
   done | git -C "$r" fast-import --quiet
+  t_pc_walk_controls "$r" "$pc_dir"
   ( cd "$r" && git push origin many >"$log" 2>&1 ); rc=$?
   t_expect_rc 0 "$rc" "a clean push over the scan cap passes"
   grep -q "502 new commits; scanning the newest 500" "$log"; t_assert $? "over the cap the hook says it scanned the newest 500"
