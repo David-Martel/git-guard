@@ -429,7 +429,49 @@ git_guard_require_provider_repo() {
   fi
 }
 
-if [ -n "${GIT_GUARD_DOWNSTREAM_PRE_PUSH:-}" ]; then
+# Opt-in pass cache (common/prepush_cache.sh, docs/QA_TOOLING.md "Pre-push pass
+# cache"): a retried push of the same clean tree from this worktree may skip
+# the downstream gate below, and only that gate; every check above has already
+# run. The provider identity mirrors the dispatch below and is empty when no
+# gate would run or its file cannot be hashed, which disables the cache.
+git_guard_provider_id() {
+  if [ -n "${GIT_GUARD_DOWNSTREAM_PRE_PUSH:-}" ]; then
+    [ -f "$GIT_GUARD_DOWNSTREAM_PRE_PUSH" ] || return 1
+    printf 'downstream %s %s' "$GIT_GUARD_DOWNSTREAM_PRE_PUSH" "$(git hash-object -- "$GIT_GUARD_DOWNSTREAM_PRE_PUSH")"
+  elif [ -n "$git_guard_repo_root" ] && [ -x "$git_guard_repo_root/.git-guard/pre-push.local" ]; then
+    printf 'local %s' "$(git hash-object -- "$git_guard_repo_root/.git-guard/pre-push.local")"
+  elif _gg_pc_cfg="$(git_guard_lefthook_config "$git_guard_repo_root")" &&
+       [ -f "$git_guard_repo_root/$_gg_pc_cfg" ] && command -v lefthook >/dev/null 2>&1; then
+    printf 'lefthook %s %s %s' "$_gg_pc_cfg" "$(git hash-object -- "$git_guard_repo_root/$_gg_pc_cfg")" \
+      "$(lefthook version 2>/dev/null | head -n1)"
+    # Local overrides change the commands without changing the tree.
+    for _gg_pc_local in lefthook-local .lefthook-local .config/lefthook-local; do
+      for _gg_pc_ext in yml yaml json toml; do
+        if [ -f "$git_guard_repo_root/$_gg_pc_local.$_gg_pc_ext" ]; then
+          printf ' %s' "$(git hash-object -- "$git_guard_repo_root/$_gg_pc_local.$_gg_pc_ext")"
+        fi
+      done
+    done
+  else
+    return 1   # pre-commit or no provider: not cached
+  fi
+}
+git_guard_cache_key=""
+git_guard_cache_hit=0
+if [ -n "$git_guard_stdin" ] && [ -f "$git_guard_hook_dir/common/prepush_cache.sh" ] &&
+   sh "$git_guard_hook_dir/common/prepush_cache.sh" enabled &&
+   git_guard_cache_provider="$(git_guard_provider_id)" &&
+   git_guard_cache_key="$(sh "$git_guard_hook_dir/common/prepush_cache.sh" key "$git_guard_stdin" "$git_guard_cache_provider")"; then
+  if sh "$git_guard_hook_dir/common/prepush_cache.sh" hit "$git_guard_cache_key"; then
+    git_guard_cache_hit=1
+  fi
+else
+  git_guard_cache_key=""
+fi
+
+if [ "$git_guard_cache_hit" = 1 ]; then
+  :   # the cached-pass line was printed by prepush_cache.sh hit
+elif [ -n "${GIT_GUARD_DOWNSTREAM_PRE_PUSH:-}" ]; then
   if [ ! -f "${GIT_GUARD_DOWNSTREAM_PRE_PUSH}" ] || [ ! -x "${GIT_GUARD_DOWNSTREAM_PRE_PUSH}" ]; then
     printf '%s\n' \
       "git-guard BLOCK: GIT_GUARD_DOWNSTREAM_PRE_PUSH is set but is not a runnable file." \
@@ -477,6 +519,11 @@ elif { [ -e "$git_guard_repo_root/.pre-commit-config.yaml" ] || [ -L "$git_guard
      ! git_guard_lefthook_config "$git_guard_repo_root" >/dev/null 2>&1; then
   git_guard_require_provider_repo
   sh "$git_guard_hook_dir/common/precommit-provider.sh" pre-push "$@" || exit $?
+fi
+
+# Every failing branch above exits, so reaching here means the gate passed.
+if [ -n "$git_guard_cache_key" ] && [ "$git_guard_cache_hit" = 0 ]; then
+  sh "$git_guard_hook_dir/common/prepush_cache.sh" record "$git_guard_cache_key"
 fi
 
 git_guard_receipt

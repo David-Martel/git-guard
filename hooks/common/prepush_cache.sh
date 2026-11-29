@@ -1,0 +1,136 @@
+#!/bin/sh
+#
+# git-guard pre-push pass cache — opt-in, per worktree, downstream gate only.
+#
+# Why: a repo's pre-push gate (lefthook, pre-commit or .git-guard/pre-push.local)
+# can take minutes; stm32n6570's unit suite took 10-18 minutes on a loaded bench
+# host on 2026-11-29. A push the remote then refused (non-fast-forward, network,
+# auth), or a second push of the same commit, ran the whole gate again for the
+# same tree. This file lets such a retry skip ONLY that downstream gate, and
+# only when nothing it could have tested has changed.
+#
+# Off unless enabled: `git config gitGuard.prepushCache true` (repo or global),
+# or GIT_GUARD_PREPUSH_CACHE=1 for one push. GIT_GUARD_PREPUSH_CACHE=0 forces it
+# off. Everything else in hooks/pre-push (LFS, identity, preserve/*, the
+# pushed-range secret scan, hygiene, the quality mandate) runs on every push.
+#
+# A cached pass is used only when ALL of these hold:
+#   * the worktree is clean (no staged, unstaged or untracked change; ignored
+#     files do not count, so the key cannot see build outputs: see the salt);
+#   * every ref the push publishes has HEAD's tree, so the gate that ran in
+#     this worktree tested exactly what is being published;
+#   * a record exists for the key, written after the same gate exited 0, and is
+#     younger than gitGuard.prepushCacheTtlMinutes (default 1440).
+# The key hashes: HEAD's tree, this worktree's path, git-guard's VERSION, the
+# provider identity (its kind plus the content hash of the hook file or config,
+# the lefthook-local overrides and the lefthook version) and
+# GIT_GUARD_PREPUSH_CACHE_SALT, which a repo can set to anything else its gate
+# depends on (a toolchain version, a lockfile hash). The tree, not the commit,
+# is keyed, so a gate that inspects commit messages should not enable this.
+# A failed gate is never recorded. Records live in
+# <git-common-dir>/git-guard/prepush-pass/<key>.
+#
+# Subcommands (all print nothing on stdout except `key`):
+#   enabled                 exit 0 when the cache is on for this repo
+#   key REFLIST PROVIDER    print the key, or exit 1 when this push is not
+#                           eligible (REFLIST is the buffered pre-push stdin)
+#   hit KEY                 exit 0 when a fresh pass is recorded for KEY
+#   record KEY              record a pass for KEY (best effort, always exit 0)
+#
+# Reference: docs/QA_TOOLING.md "Pre-push pass cache".
+
+set -u
+
+gg_pc_say() { printf '%s\n' "$*" >&2; }
+
+gg_pc_enabled() {
+  case "${GIT_GUARD_PREPUSH_CACHE:-}" in
+    0|false|off|no) return 1 ;;
+    1|true|on|yes) return 0 ;;
+  esac
+  [ "$(git config --bool --get gitGuard.prepushCache 2>/dev/null)" = "true" ]
+}
+
+gg_pc_dir() {
+  _gcd="$(git rev-parse --git-common-dir 2>/dev/null)" || return 1
+  [ -n "$_gcd" ] || return 1
+  printf '%s/git-guard/prepush-pass' "$_gcd"
+}
+
+gg_pc_ttl_seconds() {
+  _ttl="$(git config --int --get gitGuard.prepushCacheTtlMinutes 2>/dev/null)" || _ttl=1440
+  case "$_ttl" in ''|*[!0-9]*) _ttl=1440 ;; esac
+  printf '%s' "$((_ttl * 60))"
+}
+
+gg_pc_now() { date +%s; }
+
+# gg_pc_key REFLIST PROVIDER — the cache key, or exit 1 when not eligible.
+gg_pc_key() {
+  _refs="${1:-}"; _provider="${2:-}"
+  [ -n "$_provider" ] && [ -n "$_refs" ] && [ -f "$_refs" ] || return 1
+  _head_tree="$(git rev-parse --verify --quiet 'HEAD^{tree}' 2>/dev/null)" || return 1
+  [ -n "$_head_tree" ] || return 1
+  # Clean worktree, untracked files included. A status that cannot be read is
+  # not clean.
+  _status="$(git status --porcelain=v1 --untracked-files=all 2>/dev/null)" || return 1
+  [ -z "$_status" ] || return 1
+  _published=0
+  while read -r _lref _lsha _rref _rsha _more; do
+    [ -n "${_lsha:-}" ] || continue
+    case "$_lsha" in *[!0]*) : ;; *) continue ;; esac   # a deletion publishes nothing
+    _tree="$(git rev-parse --verify --quiet "${_lsha}^{tree}" 2>/dev/null)" || return 1
+    [ "$_tree" = "$_head_tree" ] || return 1
+    _published=1
+  done < "$_refs"
+  [ "$_published" = 1 ] || return 1
+  _top="$(git rev-parse --show-toplevel 2>/dev/null)" || return 1
+  _version="$(cat "$(dirname "$0")/../../VERSION" 2>/dev/null)" || _version=unknown
+  printf 'git-guard-prepush-pass/v1\ntree %s\nworktree %s\nversion %s\nprovider %s\nsalt %s\n' \
+    "$_head_tree" "$_top" "$_version" "$_provider" "${GIT_GUARD_PREPUSH_CACHE_SALT:-}" |
+    git hash-object --stdin 2>/dev/null
+}
+
+gg_pc_hit() {
+  _key="${1:-}"
+  case "$_key" in ''|*[!0-9a-f]*) return 1 ;; esac
+  _dir="$(gg_pc_dir)" || return 1
+  [ -f "$_dir/$_key" ] || return 1
+  _at="$(sed -n 's/^passed_at //p' "$_dir/$_key" 2>/dev/null | head -n1)"
+  case "$_at" in ''|*[!0-9]*) return 1 ;; esac
+  _age=$(( $(gg_pc_now) - _at ))
+  [ "$_age" -ge 0 ] && [ "$_age" -le "$(gg_pc_ttl_seconds)" ] || return 1
+  gg_pc_say "git-guard pre-push: downstream gate skipped: this clean tree passed it $((_age / 60)) min ago in this worktree (gitGuard.prepushCache; GIT_GUARD_PREPUSH_CACHE=0 runs it again)."
+  return 0
+}
+
+gg_pc_record() {
+  _key="${1:-}"
+  case "$_key" in ''|*[!0-9a-f]*) return 0 ;; esac
+  _dir="$(gg_pc_dir)" || return 0
+  mkdir -p "$_dir" 2>/dev/null || return 0
+  _now="$(gg_pc_now)"
+  _ttl="$(gg_pc_ttl_seconds)"
+  # Expire old records so the directory stays small.
+  for _f in "$_dir"/*; do
+    [ -f "$_f" ] || continue
+    _at="$(sed -n 's/^passed_at //p' "$_f" 2>/dev/null | head -n1)"
+    case "$_at" in ''|*[!0-9]*) rm -f "$_f"; continue ;; esac
+    [ $((_now - _at)) -le "$_ttl" ] || rm -f "$_f"
+  done
+  _tmp="$_dir/.$_key.$$"
+  if printf 'passed_at %s\ntree %s\n' "$_now" "$(git rev-parse --verify --quiet 'HEAD^{tree}' 2>/dev/null)" > "$_tmp" 2>/dev/null; then
+    mv -f "$_tmp" "$_dir/$_key" 2>/dev/null || rm -f "$_tmp" 2>/dev/null
+  else
+    rm -f "$_tmp" 2>/dev/null
+  fi
+  return 0
+}
+
+case "${1:-}" in
+  enabled) gg_pc_enabled ;;
+  key) shift; gg_pc_key "$@" ;;
+  hit) shift; gg_pc_hit "$@" ;;
+  record) shift; gg_pc_record "$@" ;;
+  *) gg_pc_say "usage: prepush_cache.sh enabled | key REFLIST PROVIDER | hit KEY | record KEY"; exit 2 ;;
+esac
