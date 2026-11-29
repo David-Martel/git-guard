@@ -161,19 +161,89 @@ t_case_gate_controls() {
   else t_ok "protected-branch: no warning on a feature branch"; fi
   gg_rmrepo "$r"
 
-  # ---- pre-commit step 5: partial-staging WARN ------------------------------
+  # Protects: the advisory partial-staging warning and its exact paths.
+  # Detects: false overlaps, split filenames, or trusting an incomplete diff.
+  # Needs: Git, POSIX sh and a throwaway repository on Linux or Git Bash.
+  # Breadcrumb: hooks/pre-commit, partial-staging warning.
   r="$(gg_mktemp_repo)"
   ( cd "$r" && git symbolic-ref HEAD refs/heads/feature/x )
-  _gc_stage "$r" notes.txt 'one\n'
+  _gc_stage "$r" 'worktree only.txt' 'base\n'
+  if ! ( cd "$r" && git commit -qm baseline ); then
+    t_fail "partial-staging: could not create the fixture baseline"
+  fi
+  printf 'unstaged\n' >> "$r/worktree only.txt"
+  _gc_precommit "$r" "$log"; rc=$?
+  t_expect_rc 0 "$rc" "partial-staging: an empty staged diff passes"
+  if grep -q 'ALSO have unstaged edits' "$log"; then t_fail "partial-staging: warned with nothing staged"
+  else t_ok "partial-staging: no warning for unstaged-only edits"; fi
+
+  _gc_stage "$r" 'staged only.txt' 'one\n'
+  _gc_stage "$r" 'partly staged [one].txt' 'one\n'
+  _gc_precommit "$r" "$log"; rc=$?
+  t_expect_rc 0 "$rc" "partial-staging: disjoint diffs pass"
+  if grep -q 'ALSO have unstaged edits' "$log"; then t_fail "partial-staging: warned for disjoint diffs"
+  else t_ok "partial-staging: no warning for disjoint diffs"; fi
+
+  printf 'base\n' > "$r/worktree only.txt"
   _gc_precommit "$r" "$log"; rc=$?
   t_expect_rc 0 "$rc" "partial-staging: a fully staged file passes"
   if grep -q 'ALSO have unstaged edits' "$log"; then t_fail "partial-staging: a fully staged file was warned"
   else t_ok "partial-staging: no warning when the staged file has no unstaged edits"; fi
-  printf 'two\n' >> "$r/notes.txt"
+
+  printf 'unstaged\n' >> "$r/worktree only.txt"
+  printf 'two\n' >> "$r/partly staged [one].txt"
   _gc_precommit "$r" "$log"; rc=$?
   t_expect_rc 0 "$rc" "partial-staging: a partially staged file warns but does not block"
   grep -q 'ALSO have unstaged edits' "$log"; t_assert $? "partial-staging: the warning is printed"
-  grep -q '  notes.txt' "$log"; t_assert $? "partial-staging: the warning names the file"
+  paths="$(sed -n '/ALSO have unstaged edits/,$ { /^[ ]\{2\}/p; }' "$log")"
+  if [ "$paths" = '  partly staged [one].txt' ]; then
+    t_ok "partial-staging: the warning lists exactly the full overlapping path"
+  else
+    t_fail "partial-staging: the warning split the path or included other paths"
+  fi
+
+  # Fail only the advisory's staged diff, even though it emitted a path.
+  # The preceding mandatory hooks still see real Git.
+  diff_stub="$GG_T_TMPROOT/gc-diff-failure"
+  mkdir "$diff_stub"
+  real_git="$(command -v git)"
+  # shellcheck disable=SC2016  # These variables expand in the generated stub.
+  printf '%s\n' '#!/bin/sh' \
+    'if [ "$*" = "diff --cached --name-only --diff-filter=ACMR" ]; then' \
+    '  printf "%s\n" "partly staged [one].txt"' \
+    '  : > "$GG_DIFF_FAILURE_MARKER"' \
+    '  exit 128' \
+    'fi' \
+    'exec "$GG_DIFF_REAL_GIT" "$@"' > "$diff_stub/git"
+  chmod +x "$diff_stub/git"
+  PATH="$diff_stub:$PATH" GG_DIFF_REAL_GIT="$real_git" GG_DIFF_FAILURE_MARKER="$diff_stub/reached" \
+    _gc_precommit "$r" "$log"; rc=$?
+  t_expect_rc 0 "$rc" "partial-staging: a failed advisory diff does not block"
+  if [ -f "$diff_stub/reached" ]; then t_ok "partial-staging: the advisory diff was actually failed"
+  else t_fail "partial-staging: the advisory diff failure control was not reached"; fi
+  if grep -q 'ALSO have unstaged edits' "$log"; then t_fail "partial-staging: trusted partial output from a failed diff"
+  else t_ok "partial-staging: no warning based on a failed diff"; fi
+
+  awk_stub="$GG_T_TMPROOT/gc-awk-failure"
+  mkdir "$awk_stub"
+  real_awk="$(command -v awk)"
+  # shellcheck disable=SC2016  # These variables expand in the generated stub.
+  printf '%s\n' '#!/bin/sh' \
+    'case "$1" in *"staged = 1"*)' \
+    '  [ "$LC_ALL" = C ] || exit 2' \
+    '  printf "%s\n" "  plausible partial path.txt"' \
+    '  : > "$GG_AWK_FAILURE_MARKER"' \
+    '  exit 1 ;;' \
+    'esac' \
+    'exec "$GG_AWK_REAL" "$@"' > "$awk_stub/awk"
+  chmod +x "$awk_stub/awk"
+  PATH="$awk_stub:$PATH" GG_AWK_REAL="$real_awk" GG_AWK_FAILURE_MARKER="$awk_stub/reached" \
+    _gc_precommit "$r" "$log"; rc=$?
+  t_expect_rc 0 "$rc" "partial-staging: a failed path comparison does not block"
+  if [ -f "$awk_stub/reached" ]; then t_ok "partial-staging: the path comparison failed under the C locale"
+  else t_fail "partial-staging: the path comparison failure control was not reached"; fi
+  if grep -q 'ALSO have unstaged edits' "$log"; then t_fail "partial-staging: trusted partial output from a failed path comparison"
+  else t_ok "partial-staging: no warning based on a failed path comparison"; fi
   gg_rmrepo "$r"
 
   # ---- post-commit: the landed SHA ------------------------------------------
