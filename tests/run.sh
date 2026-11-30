@@ -112,6 +112,16 @@ export GIT_CEILING_DIRECTORIES
 # --- load helpers + every case file ---
 # shellcheck source=tests/lib.sh disable=SC1091
 . "$GG_TESTS_DIR/lib.sh"
+
+# Git Bash: make `ln -s` create real symlinks for the fixtures (#145). By
+# default MSYS deep-copies the target instead, so a link to a missing target
+# (the dangling sync.exclude and config fixtures) cannot be made at all and a
+# link to a directory becomes a copy. Only when this host can create one
+# (Developer Mode or the symlink privilege), so a host that cannot keeps
+# today's behaviour. Other MSYS options are kept; earlier winsymlinks modes
+# are replaced, as install.sh does.
+gg_native_symlinks
+
 for cf in "$GG_TESTS_DIR"/*.t.sh; do
   [ -f "$cf" ] || continue
   # shellcheck disable=SC1090

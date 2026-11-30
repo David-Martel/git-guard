@@ -25,7 +25,8 @@
 #     glob, also when written through a symlinked path) skips the repo as
 #     "excluded" before any fetch, leaves its config byte-identical, and is
 #     recorded in the report. In the same pass a sibling repo that no entry
-#     matches is still fast-forwarded (the positive control for each case).
+#     matches is still fast-forwarded (the positive control for each case);
+#     off Linux it instead reaches the cwd check, the step after exclusion.
 #   * A clean linked worktree on its own branch fast-forwards to its upstream.
 #   * The report is valid JSON and carries each repo's drain dry run; the dry
 #     run deletes nothing.
@@ -83,11 +84,22 @@ t_sync_expect_excluded() {
   [ -e "$SY_REPO/.git/FETCH_HEAD" ] && t_fail "$1: excluded repo was fetched" || t_ok "$1: excluded repo not fetched"
   [ "$(cksum < "$SY_REPO/.git/config")" = "$_xcfg" ] && t_ok "$1: excluded repo config untouched" \
     || t_fail "$1: excluded repo config changed"
-  [ "$(git -C "$SY_OTHER" rev-parse HEAD)" = "$_xtip" ] && t_ok "$1: unmatched sibling still fast-forwards" \
-    || { t_fail "$1: unmatched sibling was not fast-forwarded"; sed 's/^/      /' "$sylog" >&2; }
+  if t_sync_can_ff; then
+    [ "$(git -C "$SY_OTHER" rev-parse HEAD)" = "$_xtip" ] && t_ok "$1: unmatched sibling still fast-forwards" \
+      || { t_fail "$1: unmatched sibling was not fast-forwarded"; sed 's/^/      /' "$sylog" >&2; }
+  else
+    # Off Linux no checkout fast-forwards (docs/QA_TOOLING.md, hygiene sync
+    # step 3). cwd-check-unavailable is the last check before the merge, so a
+    # sibling that reaches it passed the exclusion check: no entry matched it.
+    { [ "$(git -C "$SY_OTHER" rev-parse HEAD)" != "$_xtip" ] &&
+      t_sync_logged skip "$SY_OTHER" | grep -Fq cwd-check-unavailable; } \
+      && t_ok "$1: off Linux: unmatched sibling is not excluded and reaches the cwd check" \
+      || { t_fail "$1: off Linux: unmatched sibling not skipped with cwd-check-unavailable"; sed 's/^/      /' "$sylog" >&2; }
+  fi
   if gg_has_python; then
-    "$(gg_python)" -c 'import json,sys; d=json.load(open(sys.argv[1])); sys.exit(0 if any(c["path"]==sys.argv[2] and c["result"]=="skip" and c["reason"].startswith("excluded (") for c in d["checkouts"]) else 1)' \
-      "$report" "$SY_REPO" && t_ok "$1: report records the exclusion" || t_fail "$1: report lacks the exclusion"
+    t_sync_report_excluded "$SY_REPO" && t_ok "$1: report records the exclusion" || t_fail "$1: report lacks the exclusion"
+    t_sync_report_excluded "$SY_OTHER" && t_fail "$1: report records the unmatched sibling as excluded" \
+      || t_ok "$1: report does not record the unmatched sibling as excluded"
   else t_skip "python absent: exclusion record not parsed"; fi
 }
 
@@ -146,11 +158,24 @@ t_sync_report_has() {
   t_sync_forms "$2" | "$(gg_python)" -c 'import json,sys; d=json.load(open(sys.argv[1])); forms={l.strip() for l in sys.stdin if l.strip()}; sys.exit(0 if any(c["result"]==sys.argv[2] and c["path"] in forms for c in d["checkouts"]) else 1)' "$report" "$1"
 }
 
+# t_sync_report_excluded PATH — the JSON report records PATH, in any spelling,
+# as skipped because an exclude entry matched it.
+t_sync_report_excluded() {
+  t_sync_forms "$1" | "$(gg_python)" -c 'import json,sys; d=json.load(open(sys.argv[1])); forms={l.strip() for l in sys.stdin if l.strip()}; sys.exit(0 if any(c["path"] in forms and c["result"]=="skip" and c["reason"].startswith("excluded (") for c in d["checkouts"]) else 1)' "$report"
+}
+
 # t_sync_can_ff — this host can prove no process has its cwd in a checkout,
 # the last check before a fast-forward (hooks/common/hygiene.sh
 # hyg_sync_cwd_user). docs/QA_TOOLING.md (hygiene sync, step 3): off Linux
 # every otherwise-eligible candidate is skipped with cwd-check-unavailable.
 t_sync_can_ff() { [ "$(uname -s 2>/dev/null)" = "Linux" ] && [ -r /proc/self/cwd ]; }
+
+# t_sync_mode_denies PATH — PATH cannot be read now. Why: under Git for
+# Windows chmod 000 only sets the read-only attribute and NTFS access stays
+# with the ACL, so a "mode 000" fixture is still readable there. Such a case
+# then tests nothing, and says so, instead of failing on a fixture that could
+# not be built.
+t_sync_mode_denies() { ! cat "$1" >/dev/null 2>&1; }
 
 t_case_sync() {
   t_begin "36 hygiene sync (bounded fetch, fast-forward only when safe, drain report, timer)"
@@ -233,7 +258,10 @@ t_sync_body() {
   t_sync_fixture untracked && t_sync_advance >/dev/null && printf 'x\n' > "$SY_REPO/new.txt" &&
     t_sync_expect_skip "untracked file" "untracked"
   # An ignored local file that upstream starts tracking: a plain fast-forward
-  # overwrites it, and it was never in Git, so sync must refuse.
+  # overwrites it, and it was never in Git, so sync must refuse. Off Linux the
+  # checkout looks clean and behind, so sync stops one step earlier, at the cwd
+  # check, and the merge (and its merge-refused) is never reached.
+  sy_ign_why=merge-refused; t_sync_can_ff || sy_ign_why=cwd-check-unavailable
   t_sync_fixture ignored && printf 'local.db
 ' >> "$SY_REPO/.git/info/exclude" &&
     printf 'mine
@@ -241,7 +269,7 @@ t_sync_body() {
     ( cd "$SY_SEED" && printf 'upstream
 ' > local.db && git add local.db &&
       git commit -q -m 'track local.db' && git push -q origin main 2>/dev/null ) &&
-    t_sync_expect_skip "ignored file upstream now tracks" "merge-refused"
+    t_sync_expect_skip "ignored file upstream now tracks" "$sy_ign_why"
   [ "$(cat "$SY_REPO/local.db" 2>/dev/null)" = mine ] && t_ok "the ignored local file keeps its contents"     || t_fail "sync overwrote an ignored local file"
   t_sync_fixture ahead && t_sync_advance >/dev/null &&
     ( cd "$SY_REPO" && printf 'mine\n' > mine.txt && git add mine.txt && git commit -q -m mine ) &&
@@ -289,12 +317,14 @@ t_sync_body() {
     t_sync_fixture exclunread && t_sync_advance >/dev/null || t_fail "fixture exclunread"
     printf '%s\n' "$SY_REPO" > "$XDG_CONFIG_HOME/git-guard/sync.exclude"
     chmod 000 "$XDG_CONFIG_HOME/git-guard/sync.exclude"
-    sy_before="$(git -C "$SY_REPO" rev-parse HEAD)"
-    t_sync_run "$sylog"; rc=$?
+    if t_sync_mode_denies "$XDG_CONFIG_HOME/git-guard/sync.exclude"; then
+      sy_before="$(git -C "$SY_REPO" rev-parse HEAD)"
+      t_sync_run "$sylog"; rc=$?
+      [ "$rc" -ne 0 ] && t_ok "unreadable sync.exclude: sync refuses" || t_fail "unreadable sync.exclude: sync exited 0"
+      [ "$(git -C "$SY_REPO" rev-parse HEAD)" = "$sy_before" ] && t_ok "unreadable sync.exclude: HEAD not moved" \
+        || t_fail "unreadable sync.exclude: a protected checkout moved"
+    else t_skip "chmod 000 leaves sync.exclude readable on this host (NTFS ACL): unreadable list not exercised"; fi
     chmod 600 "$XDG_CONFIG_HOME/git-guard/sync.exclude"; rm -f "$XDG_CONFIG_HOME/git-guard/sync.exclude"
-    [ "$rc" -ne 0 ] && t_ok "unreadable sync.exclude: sync refuses" || t_fail "unreadable sync.exclude: sync exited 0"
-    [ "$(git -C "$SY_REPO" rev-parse HEAD)" = "$sy_before" ] && t_ok "unreadable sync.exclude: HEAD not moved" \
-      || t_fail "unreadable sync.exclude: a protected checkout moved"
   else t_skip "running as root: mode 000 is still readable"; fi
   # The other ways a list can exist yet not be read, each from a behind checkout.
   # t_sync_expect_refused NAME: sync must exit non-zero and leave HEAD alone.
@@ -318,7 +348,8 @@ t_sync_body() {
     t_sync_fixture exclparent && t_sync_advance >/dev/null || t_fail "fixture exclparent"
     printf '%s\n' "$SY_REPO" > "$sy_xf"
     chmod 000 "$XDG_CONFIG_HOME/git-guard"
-    t_sync_expect_refused "unsearchable sync.exclude directory"
+    if t_sync_mode_denies "$sy_xf"; then t_sync_expect_refused "unsearchable sync.exclude directory"
+    else t_skip "chmod 000 leaves the sync.exclude directory searchable on this host (NTFS ACL): not exercised"; fi
     chmod 700 "$XDG_CONFIG_HOME/git-guard"; rm -f "$sy_xf"
   else t_skip "running as root: an unsearchable directory is still searched"; fi
   # One component higher: the config directory itself is a dangling link.
@@ -331,12 +362,18 @@ t_sync_body() {
   if [ "$(id -u)" != 0 ]; then
     t_sync_fixture exclgcfg && t_sync_advance >/dev/null || t_fail "fixture exclgcfg"
     chmod 000 "$GIT_CONFIG_GLOBAL"
-    t_sync_expect_refused "unreadable global Git config"
+    if t_sync_mode_denies "$GIT_CONFIG_GLOBAL"; then t_sync_expect_refused "unreadable global Git config"
+    else t_skip "chmod 000 leaves the global Git config readable on this host (NTFS ACL): not exercised"; fi
     chmod 600 "$GIT_CONFIG_GLOBAL"
   else t_skip "running as root: mode 000 is still readable"; fi
   # Excluding the root covers everything beneath it.
   t_sync_fixture exclroot && t_sync_advance >/dev/null || t_fail "fixture exclroot"
-  git config --file "$GIT_CONFIG_GLOBAL" --add hygiene.syncExclude /
+  # Git Bash rewrites a lone / argument to the Git install directory (C:/Program
+  # Files/Git/) before native git.exe sees it, and passes // through as /.
+  sy_slash=/; gg_is_windows && sy_slash=//
+  git config --file "$GIT_CONFIG_GLOBAL" --add hygiene.syncExclude "$sy_slash"
+  [ "$(git config --file "$GIT_CONFIG_GLOBAL" --get hygiene.syncExclude)" = / ] \
+    || t_fail "fixture exclroot: hygiene.syncExclude is not /"
   t_sync_expect_skip "exclude of the filesystem root" "excluded (hygiene.syncExclude:"
   git config --file "$GIT_CONFIG_GLOBAL" --unset-all hygiene.syncExclude
 
@@ -370,7 +407,11 @@ t_sync_body() {
     git config --file "$sy_inc/first" --add include.path "~$sy_me/${sy_pwd##*/}/inc"
     t_sync_expect_refused "dangling config included through ~user/"
     rm -rf "$sy_pwd"
-    git config --file "$sy_inc/first" --unset-all include.path
+    # Not `git config --unset-all`: Git for Windows cannot expand ~user/, and
+    # every git command reads the global config that includes this file, so
+    # Git itself would refuse to run. A missing include is ignored, and
+    # exclcond below starts the file afresh.
+    rm -f "$sy_inc/first"
   else t_skip "cannot write under the password-database home"; fi
   t_sync_fixture exclcond && t_sync_advance >/dev/null || t_fail "fixture exclcond"
   ln -s "$GG_T_TMPROOT/no-such-volume/gitconfig" "$sy_inc/third"
