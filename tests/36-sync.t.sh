@@ -171,10 +171,10 @@ t_sync_report_excluded() {
 t_sync_can_ff() { [ "$(uname -s 2>/dev/null)" = "Linux" ] && [ -r /proc/self/cwd ]; }
 
 # t_sync_mode_denies PATH — PATH cannot be read now. Why: under Git for
-# Windows chmod 000 only sets the read-only attribute and NTFS access stays
-# with the ACL, so a "mode 000" fixture is still readable there. Such a case
-# then tests nothing, and says so, instead of failing on a fixture that could
-# not be built.
+# Windows chmod 000 does not deny reads (observed on dtm-carbon-two, 2026-11-30:
+# the file stays readable), so a "mode 000" fixture cannot be built there. The
+# case then says it was not exercised, like the root guard beside it, instead
+# of failing on a fixture that does not exist.
 t_sync_mode_denies() { ! cat "$1" >/dev/null 2>&1; }
 
 t_case_sync() {
@@ -323,7 +323,7 @@ t_sync_body() {
       [ "$rc" -ne 0 ] && t_ok "unreadable sync.exclude: sync refuses" || t_fail "unreadable sync.exclude: sync exited 0"
       [ "$(git -C "$SY_REPO" rev-parse HEAD)" = "$sy_before" ] && t_ok "unreadable sync.exclude: HEAD not moved" \
         || t_fail "unreadable sync.exclude: a protected checkout moved"
-    else t_skip "chmod 000 leaves sync.exclude readable on this host (NTFS ACL): unreadable list not exercised"; fi
+    else t_skip "chmod 000 does not deny reads of sync.exclude on this host: unreadable list not exercised"; fi
     chmod 600 "$XDG_CONFIG_HOME/git-guard/sync.exclude"; rm -f "$XDG_CONFIG_HOME/git-guard/sync.exclude"
   else t_skip "running as root: mode 000 is still readable"; fi
   # The other ways a list can exist yet not be read, each from a behind checkout.
@@ -349,7 +349,7 @@ t_sync_body() {
     printf '%s\n' "$SY_REPO" > "$sy_xf"
     chmod 000 "$XDG_CONFIG_HOME/git-guard"
     if t_sync_mode_denies "$sy_xf"; then t_sync_expect_refused "unsearchable sync.exclude directory"
-    else t_skip "chmod 000 leaves the sync.exclude directory searchable on this host (NTFS ACL): not exercised"; fi
+    else t_skip "chmod 000 does not deny reads below the sync.exclude directory on this host: not exercised"; fi
     chmod 700 "$XDG_CONFIG_HOME/git-guard"; rm -f "$sy_xf"
   else t_skip "running as root: an unsearchable directory is still searched"; fi
   # One component higher: the config directory itself is a dangling link.
@@ -363,7 +363,7 @@ t_sync_body() {
     t_sync_fixture exclgcfg && t_sync_advance >/dev/null || t_fail "fixture exclgcfg"
     chmod 000 "$GIT_CONFIG_GLOBAL"
     if t_sync_mode_denies "$GIT_CONFIG_GLOBAL"; then t_sync_expect_refused "unreadable global Git config"
-    else t_skip "chmod 000 leaves the global Git config readable on this host (NTFS ACL): not exercised"; fi
+    else t_skip "chmod 000 does not deny reads of the global Git config on this host: not exercised"; fi
     chmod 600 "$GIT_CONFIG_GLOBAL"
   else t_skip "running as root: mode 000 is still readable"; fi
   # Excluding the root covers everything beneath it.
