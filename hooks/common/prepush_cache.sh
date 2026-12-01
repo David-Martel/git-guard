@@ -16,8 +16,10 @@
 #
 # A cached pass is used only when ALL of these hold:
 #   * the worktree is clean (no staged, unstaged, untracked, or submodule
-#     change, overriding submodule.<name>.ignore; ignored files do not count,
-#     so the key cannot see build outputs: see the salt);
+#     change, overriding submodule.<name>.ignore, and no assume-unchanged or
+#     skip-worktree index flags in the repo or any initialized submodule;
+#     ignored files do not count, so the key cannot see build outputs: see the
+#     salt);
 #   * every ref the push publishes has HEAD's tree, so the gate that ran in
 #     this worktree tested exactly what is being published;
 #   * the downstream provider is validated as runnable and its files hash
@@ -69,6 +71,35 @@ gg_pc_ttl_seconds() {
 
 gg_pc_now() { date +%s; }
 
+# gg_pc_no_hidden_index_flags TOP TREE — exit 0 only when every index entry in
+# TOP and every initialized submodule has a plain cached flag (`H `). `git
+# status` honors assume-unchanged and skip-worktree, which could otherwise let
+# a gate pass against substituted worktree source and cache that pass for HEAD.
+gg_pc_no_hidden_index_flags() {
+  _nh_top="$1"; _nh_tree="$2"
+  _ls_tmp="$(mktemp "${TMPDIR:-/tmp}/git-guard-ppc-ls.XXXXXX" 2>/dev/null)" || return 1
+  _tree_tmp="$(mktemp "${TMPDIR:-/tmp}/git-guard-ppc-tree.XXXXXX" 2>/dev/null)" || {
+    rm -f "$_ls_tmp"
+    return 1
+  }
+  if ! git -C "$_nh_top" -c core.quotePath=true ls-files -v > "$_ls_tmp" 2>/dev/null ||
+     ! git -C "$_nh_top" ls-tree -r "$_nh_tree" > "$_tree_tmp" 2>/dev/null; then
+    rm -f "$_ls_tmp" "$_tree_tmp"
+    return 1
+  fi
+  if grep -q '^160000 ' "$_tree_tmp" 2>/dev/null; then
+    if ! git -C "$_nh_top" -c core.quotePath=true ls-files -v --recurse-submodules >> "$_ls_tmp" 2>/dev/null ||
+       ! git -C "$_nh_top" submodule foreach --quiet --recursive 'git -c core.quotePath=true ls-files -v' >> "$_ls_tmp" 2>/dev/null; then
+      rm -f "$_ls_tmp" "$_tree_tmp"
+      return 1
+    fi
+  fi
+  grep -qv '^H ' "$_ls_tmp" 2>/dev/null
+  _grc=$?
+  rm -f "$_ls_tmp" "$_tree_tmp"
+  [ "$_grc" -eq 1 ]
+}
+
 # gg_pc_key REFLIST PROVIDER [REMOTE] [REMOTE_URL] — the cache key, or exit 1.
 gg_pc_key() {
   _refs="${1:-}"; _provider="${2:-}"; _remote_name="${3:-}"; _remote_url="${4:-}"
@@ -77,10 +108,15 @@ gg_pc_key() {
   [ -n "$_head_commit" ] || return 1
   _head_tree="$(git rev-parse --verify --quiet 'HEAD^{tree}' 2>/dev/null)" || return 1
   [ -n "$_head_tree" ] || return 1
+  _top="$(git rev-parse --show-toplevel 2>/dev/null)" || return 1
+  [ -n "$_top" ] || return 1
   # Clean worktree, untracked files and submodules included (never honor
-  # submodule.<name>.ignore=all). A status that cannot be read is not clean.
+  # submodule.<name>.ignore=all), and no assume-unchanged / skip-worktree index
+  # flags hiding tracked edits. A status or index listing that cannot be read
+  # is not clean.
   _status="$(git status --porcelain=v1 --untracked-files=all --ignore-submodules=none 2>/dev/null)" || return 1
   [ -z "$_status" ] || return 1
+  gg_pc_no_hidden_index_flags "$_top" "$_head_tree" || return 1
   _published=0
   _tx=""
   _nl='
@@ -96,7 +132,6 @@ gg_pc_key() {
     _published=1
   done < "$_refs"
   [ "$_published" = 1 ] || return 1
-  _top="$(git rev-parse --show-toplevel 2>/dev/null)" || return 1
   _version="$(cat "$(dirname "$0")/../../VERSION" 2>/dev/null)" || _version=unknown
   _key="$(printf 'git-guard-prepush-pass/v2\nhead %s\ntree %s\nworktree %s\nversion %s\nremote %s\nurl %s\nprovider %s\nsalt %s\nrefs\n%s' \
     "$_head_commit" "$_head_tree" "$_top" "$_version" "$_remote_name" "$_remote_url" "$_provider" "${GIT_GUARD_PREPUSH_CACHE_SALT:-}" "$_tx" |

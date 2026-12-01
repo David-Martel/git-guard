@@ -729,7 +729,9 @@ all of these hold:
   cached), its files hash cleanly, and repository resolution matches the
   pushed repository;
 - the worktree is clean: no staged, unstaged, untracked, or submodule change
-  (`--ignore-submodules=none`; ignored files do not count);
+  (`--ignore-submodules=none`), and no `assume-unchanged` or `skip-worktree`
+  index flags in the worktree or any initialized submodule (ignored files do
+  not count);
 - every ref the push publishes has HEAD's tree, so the gate that ran in this
   worktree tested what is being published;
 - a record exists for the key, written after the same gate exited 0 in this

@@ -257,12 +257,48 @@ t_case_prepush_cache() {
   t_expect_rc 0 "$rc" "hash failure: hook still succeeds by falling back to running the gate"
   t_ppc_runs_is "$r" 26 "hash failure: failed provider hashing declines cache reuse and runs the gate"
 
-  # --- negative: dirty submodule under submodule.<name>.ignore=all ----------
-  _subsrc="$r.lab/subsrc"
-  mkdir -p "$_subsrc"
+  # --- negative: hidden tracked edits (assume-unchanged / skip-worktree) ----
+  # Neither direction may reuse a pass: a cached clean pass must not be reused
+  # under hidden edits, and a pass under substituted worktree content must not
+  # be recorded for HEAD and later reused once HEAD is restored.
+  t_ppc_reject_remote "$r.lab/remote.git" on
+  ( cd "$r" && git update-index --assume-unchanged a.txt ) || t_fail "fixture: assume-unchanged write"
+  printf 'substituted-before-record\n' > "$r/a.txt"
+  t_ppc_push "$r" "$log" HEAD:refs/heads/hidden0; rc=$?
+  t_ppc_runs_is "$r" 27 "assume-unchanged record: gate ran against substituted source"
+  ( cd "$r" && git update-index --no-assume-unchanged a.txt && git checkout -q -- a.txt ) || t_fail "fixture: restore assume-unchanged write"
+  t_ppc_reject_remote "$r.lab/remote.git" off
+  t_ppc_push "$r" "$log" HEAD:refs/heads/hidden0; rc=$?
+  t_expect_rc 0 "$rc" "assume-unchanged record: clean retry after restoring HEAD passes"
+  t_ppc_runs_is "$r" 28 "assume-unchanged record: pass under substituted source was never cached for HEAD"
+
+  t_ppc_reject_remote "$r.lab/remote.git" on
+  t_ppc_push "$r" "$log" HEAD:refs/heads/hidden1; rc=$?
+  t_ppc_runs_is "$r" 29 "hidden flags setup: clean push cached hidden1"
+  t_ppc_reject_remote "$r.lab/remote.git" off
+  ( cd "$r" && git update-index --assume-unchanged a.txt ) || t_fail "fixture: assume-unchanged"
+  printf 'substituted-assume\n' > "$r/a.txt"
+  t_ppc_push "$r" "$log" HEAD:refs/heads/hidden1; rc=$?
+  t_expect_rc 0 "$rc" "assume-unchanged: push passes by running gate"
+  t_ppc_runs_is "$r" 30 "assume-unchanged: hidden tracked edit misses cache and runs the gate"
+  ( cd "$r" && git update-index --no-assume-unchanged a.txt && git checkout -q -- a.txt ) || t_fail "fixture: restore assume-unchanged"
+
+  t_ppc_reject_remote "$r.lab/remote.git" on
+  t_ppc_push "$r" "$log" HEAD:refs/heads/hidden2; rc=$?
+  t_ppc_runs_is "$r" 31 "skip-worktree setup: clean push cached hidden2"
+  t_ppc_reject_remote "$r.lab/remote.git" off
+  ( cd "$r" && git update-index --skip-worktree a.txt ) || t_fail "fixture: skip-worktree"
+  printf 'substituted-skip\n' > "$r/a.txt"
+  t_ppc_push "$r" "$log" HEAD:refs/heads/hidden2; rc=$?
+  t_expect_rc 0 "$rc" "skip-worktree: push passes by running gate"
+  t_ppc_runs_is "$r" 32 "skip-worktree: hidden tracked edit misses cache and runs the gate"
+  ( cd "$r" && git update-index --no-skip-worktree a.txt && git checkout -q -- a.txt ) || t_fail "fixture: restore skip-worktree"
+
+  # --- negative: dirty submodule & hidden submodule index flags -------------
+  _subsrc="$(gg_mktemp_repo)" || { t_fail "fixture: subsrc"; gg_rmrepo "$r"; gg_rmrepo "$r.lab"; return 1; }
   (
     cd "$_subsrc" || exit 1
-    git init -q && git checkout -q -b main
+    git checkout -q -b main
     printf 'sub1\n' > sub.txt
     git add sub.txt && git -c core.hooksPath=/dev/null commit -q -m "sub init"
   ) || t_fail "fixture: subsrc"
@@ -274,12 +310,26 @@ t_case_prepush_cache() {
   ) || t_fail "fixture: add submodule"
   t_ppc_reject_remote "$r.lab/remote.git" on
   t_ppc_push "$r" "$log" HEAD:refs/heads/sub1; rc=$?
-  t_ppc_runs_is "$r" 27 "submodule setup: clean submodule push ran and cached"
+  t_ppc_runs_is "$r" 33 "submodule setup: clean submodule push ran and cached"
   t_ppc_reject_remote "$r.lab/remote.git" off
+  ( cd "$r/sub" && git update-index --assume-unchanged sub.txt ) || t_fail "fixture: sub assume-unchanged"
+  printf 'sub-hidden-assume\n' >> "$r/sub/sub.txt"
+  t_ppc_push "$r" "$log" HEAD:refs/heads/sub1; rc=$?
+  t_expect_rc 0 "$rc" "submodule assume-unchanged: push passes by running gate"
+  t_ppc_runs_is "$r" 34 "submodule assume-unchanged: hidden submodule edit misses cache and runs the gate"
+  ( cd "$r/sub" && git update-index --no-assume-unchanged sub.txt && git checkout -q -- sub.txt ) || t_fail "fixture: restore sub assume-unchanged"
+  git -C "$r.lab/remote.git" update-ref -d refs/heads/sub1
+  ( cd "$r/sub" && git update-index --skip-worktree sub.txt ) || t_fail "fixture: sub skip-worktree"
+  printf 'sub-hidden-skip\n' >> "$r/sub/sub.txt"
+  t_ppc_push "$r" "$log" HEAD:refs/heads/sub1; rc=$?
+  t_expect_rc 0 "$rc" "submodule skip-worktree: push passes by running gate"
+  t_ppc_runs_is "$r" 35 "submodule skip-worktree: hidden submodule edit misses cache and runs the gate"
+  ( cd "$r/sub" && git update-index --no-skip-worktree sub.txt && git checkout -q -- sub.txt ) || t_fail "fixture: restore sub skip-worktree"
+  git -C "$r.lab/remote.git" update-ref -d refs/heads/sub1
   printf 'dirty-sub\n' >> "$r/sub/sub.txt"
   t_ppc_push "$r" "$log" HEAD:refs/heads/sub1; rc=$?
   t_expect_rc 0 "$rc" "submodule dirty: push passes by running gate"
-  t_ppc_runs_is "$r" 28 "submodule dirty: dirty submodule with ignore=all misses cache and runs the gate"
+  t_ppc_runs_is "$r" 36 "submodule dirty: dirty submodule with ignore=all misses cache and runs the gate"
 
-  gg_rmrepo "$r"; gg_rmrepo "$r.lab"
+  gg_rmrepo "$_subsrc"; gg_rmrepo "$r"; gg_rmrepo "$r.lab"
 }
