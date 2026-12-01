@@ -434,24 +434,36 @@ git_guard_require_provider_repo() {
 # the downstream gate below, and only that gate; every check above has already
 # run. The provider identity mirrors the dispatch below and is empty when no
 # gate would run or its file cannot be hashed, which disables the cache.
+git_guard_hash_file() {
+  _gg_hf="$(git hash-object -- "$1" 2>/dev/null)" || return 1
+  case "$_gg_hf" in ''|*[!0-9a-f]*) return 1 ;; esac
+  printf '%s' "$_gg_hf"
+}
+
 git_guard_provider_id() {
   if [ -n "${GIT_GUARD_DOWNSTREAM_PRE_PUSH:-}" ]; then
-    [ -f "$GIT_GUARD_DOWNSTREAM_PRE_PUSH" ] || return 1
-    printf 'downstream %s %s' "$GIT_GUARD_DOWNSTREAM_PRE_PUSH" "$(git hash-object -- "$GIT_GUARD_DOWNSTREAM_PRE_PUSH")"
-  elif [ -n "$git_guard_repo_root" ] && [ -x "$git_guard_repo_root/.git-guard/pre-push.local" ]; then
-    printf 'local %s' "$(git hash-object -- "$git_guard_repo_root/.git-guard/pre-push.local")"
+    [ -f "$GIT_GUARD_DOWNSTREAM_PRE_PUSH" ] && [ -x "$GIT_GUARD_DOWNSTREAM_PRE_PUSH" ] || return 1
+    _gg_pc_h="$(git_guard_hash_file "$GIT_GUARD_DOWNSTREAM_PRE_PUSH")" || return 1
+    printf 'downstream %s %s' "$GIT_GUARD_DOWNSTREAM_PRE_PUSH" "$_gg_pc_h"
+  elif [ -n "$git_guard_repo_root" ] && [ -f "$git_guard_repo_root/.git-guard/pre-push.local" ] && [ -x "$git_guard_repo_root/.git-guard/pre-push.local" ]; then
+    _gg_pc_h="$(git_guard_hash_file "$git_guard_repo_root/.git-guard/pre-push.local")" || return 1
+    printf 'local %s' "$_gg_pc_h"
   elif _gg_pc_cfg="$(git_guard_lefthook_config "$git_guard_repo_root")" &&
        [ -f "$git_guard_repo_root/$_gg_pc_cfg" ] && command -v lefthook >/dev/null 2>&1; then
-    printf 'lefthook %s %s %s' "$_gg_pc_cfg" "$(git hash-object -- "$git_guard_repo_root/$_gg_pc_cfg")" \
-      "$(lefthook version 2>/dev/null | head -n1)"
+    _gg_pc_h="$(git_guard_hash_file "$git_guard_repo_root/$_gg_pc_cfg")" || return 1
+    _gg_pc_ver="$(lefthook version 2>/dev/null | head -n1)" || return 1
+    [ -n "$_gg_pc_ver" ] || return 1
+    _gg_pc_out="lefthook $_gg_pc_cfg $_gg_pc_h $_gg_pc_ver"
     # Local overrides change the commands without changing the tree.
     for _gg_pc_local in lefthook-local .lefthook-local .config/lefthook-local; do
       for _gg_pc_ext in yml yaml json toml; do
         if [ -f "$git_guard_repo_root/$_gg_pc_local.$_gg_pc_ext" ]; then
-          printf ' %s' "$(git hash-object -- "$git_guard_repo_root/$_gg_pc_local.$_gg_pc_ext")"
+          _gg_pc_lh="$(git_guard_hash_file "$git_guard_repo_root/$_gg_pc_local.$_gg_pc_ext")" || return 1
+          _gg_pc_out="$_gg_pc_out $_gg_pc_lh"
         fi
       done
     done
+    printf '%s' "$_gg_pc_out"
   else
     return 1   # pre-commit or no provider: not cached
   fi
@@ -461,7 +473,12 @@ git_guard_cache_hit=0
 if [ -n "$git_guard_stdin" ] && [ -f "$git_guard_hook_dir/common/prepush_cache.sh" ] &&
    sh "$git_guard_hook_dir/common/prepush_cache.sh" enabled &&
    git_guard_cache_provider="$(git_guard_provider_id)" &&
-   git_guard_cache_key="$(sh "$git_guard_hook_dir/common/prepush_cache.sh" key "$git_guard_stdin" "$git_guard_cache_provider")"; then
+   [ -n "$git_guard_cache_provider" ] &&
+   git_guard_cache_key="$(sh "$git_guard_hook_dir/common/prepush_cache.sh" key "$git_guard_stdin" "$git_guard_cache_provider" "${1:-}" "${2:-}")" &&
+   [ -n "$git_guard_cache_key" ]; then
+  # Validate repo resolution before accepting a cached hit, matching every
+  # provider dispatch branch below.
+  git_guard_require_provider_repo
   if sh "$git_guard_hook_dir/common/prepush_cache.sh" hit "$git_guard_cache_key"; then
     git_guard_cache_hit=1
   fi

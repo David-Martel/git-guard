@@ -15,27 +15,31 @@
 # pushed-range secret scan, hygiene, the quality mandate) runs on every push.
 #
 # A cached pass is used only when ALL of these hold:
-#   * the worktree is clean (no staged, unstaged or untracked change; ignored
-#     files do not count, so the key cannot see build outputs: see the salt);
+#   * the worktree is clean (no staged, unstaged, untracked, or submodule
+#     change, overriding submodule.<name>.ignore; ignored files do not count,
+#     so the key cannot see build outputs: see the salt);
 #   * every ref the push publishes has HEAD's tree, so the gate that ran in
 #     this worktree tested exactly what is being published;
+#   * the downstream provider is validated as runnable and its files hash
+#     cleanly, and repository resolution matches the pushed repository;
 #   * a record exists for the key, written after the same gate exited 0, and is
 #     younger than gitGuard.prepushCacheTtlMinutes (default 1440).
-# The key hashes: HEAD's tree, this worktree's path, git-guard's VERSION, the
-# provider identity (its kind plus the content hash of the hook file or config,
-# the lefthook-local overrides and the lefthook version) and
+# The key hashes: HEAD's commit and tree, this worktree's path, git-guard's
+# VERSION, the push remote name and URL, the exact ref transaction stream
+# (local ref, local commit, remote ref, previous remote tip), the provider
+# identity (its kind plus verified content hashes of the hook file or config,
+# any lefthook-local overrides and the lefthook version) and
 # GIT_GUARD_PREPUSH_CACHE_SALT, which a repo can set to anything else its gate
-# depends on (a toolchain version, a lockfile hash). The tree, not the commit,
-# is keyed, so a gate that inspects commit messages should not enable this.
-# A failed gate is never recorded. Records live in
-# <git-common-dir>/git-guard/prepush-pass/<key>.
+# depends on (a toolchain version, a lockfile hash). Only an identical retry of
+# the same push transaction hits; a failed gate is never recorded. Records live
+# in <git-common-dir>/git-guard/prepush-pass/<key>.
 #
 # Subcommands (all print nothing on stdout except `key`):
-#   enabled                 exit 0 when the cache is on for this repo
-#   key REFLIST PROVIDER    print the key, or exit 1 when this push is not
-#                           eligible (REFLIST is the buffered pre-push stdin)
-#   hit KEY                 exit 0 when a fresh pass is recorded for KEY
-#   record KEY              record a pass for KEY (best effort, always exit 0)
+#   enabled                                     exit 0 when the cache is on
+#   key REFLIST PROVIDER [REMOTE] [REMOTE_URL]  print the key, or exit 1 when
+#                                               this push is not eligible
+#   hit KEY                                     exit 0 when a fresh pass exists
+#   record KEY                                  record a pass (best effort, 0)
 #
 # Reference: docs/QA_TOOLING.md "Pre-push pass cache".
 
@@ -65,19 +69,27 @@ gg_pc_ttl_seconds() {
 
 gg_pc_now() { date +%s; }
 
-# gg_pc_key REFLIST PROVIDER — the cache key, or exit 1 when not eligible.
+# gg_pc_key REFLIST PROVIDER [REMOTE] [REMOTE_URL] — the cache key, or exit 1.
 gg_pc_key() {
-  _refs="${1:-}"; _provider="${2:-}"
+  _refs="${1:-}"; _provider="${2:-}"; _remote_name="${3:-}"; _remote_url="${4:-}"
   [ -n "$_provider" ] && [ -n "$_refs" ] && [ -f "$_refs" ] || return 1
+  _head_commit="$(git rev-parse --verify --quiet 'HEAD^{commit}' 2>/dev/null)" || return 1
+  [ -n "$_head_commit" ] || return 1
   _head_tree="$(git rev-parse --verify --quiet 'HEAD^{tree}' 2>/dev/null)" || return 1
   [ -n "$_head_tree" ] || return 1
-  # Clean worktree, untracked files included. A status that cannot be read is
-  # not clean.
-  _status="$(git status --porcelain=v1 --untracked-files=all 2>/dev/null)" || return 1
+  # Clean worktree, untracked files and submodules included (never honor
+  # submodule.<name>.ignore=all). A status that cannot be read is not clean.
+  _status="$(git status --porcelain=v1 --untracked-files=all --ignore-submodules=none 2>/dev/null)" || return 1
   [ -z "$_status" ] || return 1
   _published=0
+  _tx=""
+  _nl='
+'
   while read -r _lref _lsha _rref _rsha _more; do
-    [ -n "${_lsha:-}" ] || continue
+    [ -n "${_lref:-}" ] || [ -n "${_lsha:-}" ] || continue
+    [ -n "${_lref:-}" ] && [ -n "${_lsha:-}" ] && [ -n "${_rref:-}" ] && [ -n "${_rsha:-}" ] || return 1
+    [ -z "${_more:-}" ] || return 1
+    _tx="${_tx}${_lref} ${_lsha} ${_rref} ${_rsha}${_nl}"
     case "$_lsha" in *[!0]*) : ;; *) continue ;; esac   # a deletion publishes nothing
     _tree="$(git rev-parse --verify --quiet "${_lsha}^{tree}" 2>/dev/null)" || return 1
     [ "$_tree" = "$_head_tree" ] || return 1
@@ -86,9 +98,11 @@ gg_pc_key() {
   [ "$_published" = 1 ] || return 1
   _top="$(git rev-parse --show-toplevel 2>/dev/null)" || return 1
   _version="$(cat "$(dirname "$0")/../../VERSION" 2>/dev/null)" || _version=unknown
-  printf 'git-guard-prepush-pass/v1\ntree %s\nworktree %s\nversion %s\nprovider %s\nsalt %s\n' \
-    "$_head_tree" "$_top" "$_version" "$_provider" "${GIT_GUARD_PREPUSH_CACHE_SALT:-}" |
-    git hash-object --stdin 2>/dev/null
+  _key="$(printf 'git-guard-prepush-pass/v2\nhead %s\ntree %s\nworktree %s\nversion %s\nremote %s\nurl %s\nprovider %s\nsalt %s\nrefs\n%s' \
+    "$_head_commit" "$_head_tree" "$_top" "$_version" "$_remote_name" "$_remote_url" "$_provider" "${GIT_GUARD_PREPUSH_CACHE_SALT:-}" "$_tx" |
+    git hash-object --stdin 2>/dev/null)" || return 1
+  case "$_key" in ''|*[!0-9a-f]*) return 1 ;; esac
+  printf '%s\n' "$_key"
 }
 
 gg_pc_hit() {

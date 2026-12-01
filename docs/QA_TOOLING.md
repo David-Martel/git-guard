@@ -713,10 +713,9 @@ normal gate then reports the error.
 
 A repo's pre-push gate can take minutes. stm32n6570's unit suite took 10-18
 minutes on a loaded bench host on 2026-11-29, and a push the remote then
-refused (non-fast-forward, network, auth), or a second push of the same
-commit under another name, ran the whole gate again for the same tree. The
-pass cache ([prepush_cache.sh](../hooks/common/prepush_cache.sh)) lets such a
-retry skip the repo's downstream gate, and only that gate. LFS upload,
+refused (non-fast-forward, network, auth) ran the whole gate again on retry.
+The pass cache ([prepush_cache.sh](../hooks/common/prepush_cache.sh)) lets an
+identical retry skip the repo's downstream gate, and only that gate. LFS upload,
 identity attestation, the `preserve/*` exemption, the pushed-range secret
 scan, hygiene and the quality mandate run on every push as before.
 
@@ -725,29 +724,33 @@ It is off unless enabled: `git config gitGuard.prepushCache true` in a repo
 `GIT_GUARD_PREPUSH_CACHE=0` forces it off. A cached pass is used only when
 all of these hold:
 
-- the downstream provider is `GIT_GUARD_DOWNSTREAM_PRE_PUSH`,
+- the downstream provider is a runnable `GIT_GUARD_DOWNSTREAM_PRE_PUSH`,
   `.git-guard/pre-push.local` or lefthook (a `pre-commit` provider is never
-  cached);
-- the worktree is clean: no staged, unstaged or untracked change (ignored
-  files do not count);
+  cached), its files hash cleanly, and repository resolution matches the
+  pushed repository;
+- the worktree is clean: no staged, unstaged, untracked, or submodule change
+  (`--ignore-submodules=none`; ignored files do not count);
 - every ref the push publishes has HEAD's tree, so the gate that ran in this
   worktree tested what is being published;
 - a record exists for the key, written after the same gate exited 0 in this
-  worktree, and is younger than `gitGuard.prepushCacheTtlMinutes` (default
-  1440).
+  worktree for the exact same remote and ref transaction, and is younger than
+  `gitGuard.prepushCacheTtlMinutes` (default 1440).
 
-The key hashes HEAD's tree, the worktree path, git-guard's `VERSION`, the
-provider identity (its kind plus the content hash of the hook file or the
-lefthook config, any `lefthook-local` override and the lefthook version) and
+The key hashes HEAD's commit and tree, the worktree path, git-guard's
+`VERSION`, the remote name and URL, the exact ref transaction stream (local
+ref, local commit, remote ref, previous remote tip), the provider identity
+(its kind plus verified content hashes of the hook file or lefthook config,
+any `lefthook-local` override and the lefthook version) and
 `GIT_GUARD_PREPUSH_CACHE_SALT`. Ignored files are invisible to the key, so a
 gate that reads build outputs or a toolchain should put their identity in the
-salt. The tree is keyed, not the commit, so a gate that inspects commit
-messages should leave the cache off. A failed gate is never recorded. A hit
-prints `git-guard pre-push: downstream gate skipped: this clean tree passed
-it N min ago in this worktree` before the usual receipt. Records live in
+salt. Any change to the remote, target ref, remote tip, commit SHA, provider
+readiness, or submodule state misses the cache and runs the gate. A failed
+gate is never recorded. A hit prints `git-guard pre-push: downstream gate
+skipped: this clean tree passed it N min ago in this worktree` before the
+usual receipt. Records live in
 `$(git rev-parse --git-common-dir)/git-guard/prepush-pass/` and expire with
 the TTL. [tests/45-prepush-cache.t.sh](../tests/45-prepush-cache.t.sh) covers
-every condition above, including that a failing gate runs again on retry.
+the identical-retry positive control and every negative condition above.
 
 ## 12. Backlog hygiene limits
 

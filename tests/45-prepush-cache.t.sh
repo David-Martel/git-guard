@@ -1,26 +1,32 @@
 #!/bin/sh
 # Category 45 — the opt-in pre-push pass cache (hooks/common/prepush_cache.sh).
 #
-# Protects: retried pushes of an unchanged clean tree from re-running a slow
-#   downstream gate (stm32n6570's unit suite took 10-18 min on a loaded bench
-#   host on 2026-11-29), without ever skipping a gate that could fail.
-# Detects: a cache that is on by default, that serves a failed gate, a dirty
-#   worktree, a pushed ref whose tree differs from HEAD, a changed gate file or
-#   salt, or that ignores the GIT_GUARD_PREPUSH_CACHE=0 override.
-# Needs: Git and a local bare remote; the gate is a counting
+# Protects: identical retried pushes of an unchanged clean tree from re-running
+#   a slow downstream gate (stm32n6570's unit suite took 10-18 min on a loaded
+#   bench host on 2026-11-29), without ever skipping a gate when remote, target
+#   ref, remote base tip, commit SHA, submodule state, provider readiness, or
+#   hashing changes.
+# Detects: a cache that is on by default, serves a failed gate, skips on a
+#   dirty worktree or dirty ignored submodule, reuses across different remotes,
+#   refs, remote tips or commits with the same tree, bypasses provider
+#   executability or repo-resolution checks, or tolerates hash failures.
+# Needs: Git and local bare remotes; the default gate is a counting
 #   .git-guard/pre-push.local, ignored through .git/info/exclude so that editing
 #   it changes neither the tree nor the status.
 # Breadcrumb: hooks/pre-push (git_guard_provider_id, the cache block before the
 #   provider dispatch) and hooks/common/prepush_cache.sh.
 #
 # Load-bearing assertions:
-#   * Off by default: a second push of the same tree runs the gate again.
-#   * On: the retry skips the gate, prints the cached-pass line and still prints
-#     the receipt; the pushed ref reaches the remote.
+#   * Off by default: a second push runs the gate again.
+#   * On: an identical retry after remote rejection skips the gate, prints the
+#     cached-pass line and receipt, and lands the ref on the remote.
 #   * A failing gate is never recorded: the retry runs it again and fails again.
-#   * Not served for a dirty worktree, a ref whose tree is not HEAD's, a changed
-#     gate file, a changed GIT_GUARD_PREPUSH_CACHE_SALT, or under
-#     GIT_GUARD_PREPUSH_CACHE=0.
+#   * Separate negatives miss the cache (or block): changed target ref, changed
+#     remote, changed previous remote tip, changed commit SHA with identical
+#     tree, GIT_GUARD_PREPUSH_CACHE=0, changed salt, dirty worktree, dirty
+#     submodule under submodule.<name>.ignore=all, ref with a different tree,
+#     changed gate file, non-executable downstream provider, repo-resolution
+#     mismatch, and hash-object failure.
 # shellcheck shell=sh
 
 # t_ppc_repo — a repo whose ignored pre-push.local counts runs in "$lab/runs"
@@ -55,79 +61,225 @@ t_ppc_runs_is() {
   if [ "$_n" = "$2" ]; then t_ok "$3"; else t_fail "$3 (gate runs: expected $2, got $_n)"; fi
 }
 
-# t_ppc_push REPO LOG REFSPEC... — push with the hooks; returns git's status.
+# t_ppc_reject_remote REMOTE_GIT on|off — make bare remote reject after pre-push passes.
+t_ppc_reject_remote() {
+  _rg="$1"; _mode="$2"
+  if [ "$_mode" = on ]; then
+    git -C "$_rg" config core.hooksPath "$_rg/hooks"
+    printf '#!/bin/sh\necho "remote rejected after pre-push" >&2\nexit 1\n' > "$_rg/hooks/pre-receive"
+    chmod +x "$_rg/hooks/pre-receive"
+  else
+    rm -f "$_rg/hooks/pre-receive"
+    git -C "$_rg" config --unset core.hooksPath 2>/dev/null || true
+  fi
+}
+
+# t_ppc_push REPO LOG REFSPEC... — push to origin with the hooks; returns git's status.
 t_ppc_push() {
   _pr="$1"; _pl="$2"; shift 2
   ( cd "$_pr" && git push -q origin "$@" ) >"$_pl" 2>&1
 }
 
 t_case_prepush_cache() {
-  t_begin "45 pre-push pass cache: opt-in, clean tree only, never caches a failure"
+  t_begin "45 pre-push pass cache: opt-in, exact push transaction, validated provider"
   r="$(t_ppc_repo)" || { t_fail "fixture could not be created"; return 1; }
   log="$r.lab/push.log"
   skip_re='downstream gate skipped: this clean tree passed it'
   receipt_re='^git-guard pre-push [^ :]+: [0-9]+ ref\(s\) checked$'
 
   # --- off by default ------------------------------------------------------
+  t_ppc_reject_remote "$r.lab/remote.git" on
   t_ppc_push "$r" "$log" HEAD:refs/heads/off1; rc=$?
-  t_expect_rc 0 "$rc" "default: first push passes"
-  t_ppc_push "$r" "$log" HEAD:refs/heads/off2; rc=$?
-  t_expect_rc 0 "$rc" "default: second push of the same tree passes"
+  if [ "$rc" -ne 0 ]; then t_ok "default: simulated remote rejection failed push"; else t_fail "default: simulated remote rejection failed push"; fi
+  t_ppc_reject_remote "$r.lab/remote.git" off
+  t_ppc_push "$r" "$log" HEAD:refs/heads/off1; rc=$?
+  t_expect_rc 0 "$rc" "default: identical retry passes"
   t_ppc_runs_is "$r" 2 "default: the gate ran on both pushes (cache is opt-in)"
   if grep -q "$skip_re" "$log"; then t_fail "default: no cached-pass line"; else t_ok "default: no cached-pass line"; fi
 
-  # --- on: the retry is served from the cache --------------------------------
+  # --- on: identical retry after remote refusal hits cache -----------------
   git -C "$r" config gitGuard.prepushCache true
+  t_ppc_reject_remote "$r.lab/remote.git" on
   t_ppc_push "$r" "$log" HEAD:refs/heads/on1; rc=$?
-  t_expect_rc 0 "$rc" "on: first push passes"
+  if [ "$rc" -ne 0 ]; then t_ok "on: first push ran pre-push then hit simulated remote refusal"; else t_fail "on: first push ran pre-push then hit simulated remote refusal"; fi
   t_ppc_runs_is "$r" 3 "on: the first push ran the gate"
+  t_ppc_reject_remote "$r.lab/remote.git" off
+  t_ppc_push "$r" "$log" HEAD:refs/heads/on1; rc=$?
+  t_expect_rc 0 "$rc" "on: identical retry passes"
+  t_ppc_runs_is "$r" 3 "on: identical retry did not re-run the gate"
+  grep -q "$skip_re" "$log"; t_assert $? "on: identical retry prints the cached-pass line"
+  grep -Eq "$receipt_re" "$log"; t_assert $? "on: identical retry still prints the receipt"
+  git -C "$r.lab/remote.git" rev-parse -q --verify refs/heads/on1 >/dev/null; t_assert $? "on: retried ref reached the remote"
+
+  # --- negative: changed target ref misses ---------------------------------
   t_ppc_push "$r" "$log" HEAD:refs/heads/on2; rc=$?
-  t_expect_rc 0 "$rc" "on: the retry of the same tree passes"
-  t_ppc_runs_is "$r" 3 "on: the retry did not run the gate"
-  grep -q "$skip_re" "$log"; t_assert $? "on: the retry prints the cached-pass line"
-  grep -Eq "$receipt_re" "$log"; t_assert $? "on: the retry still prints the receipt"
-  git -C "$r.lab/remote.git" rev-parse -q --verify refs/heads/on2 >/dev/null; t_assert $? "on: the retried ref reached the remote"
+  t_expect_rc 0 "$rc" "changed ref: push passes"
+  t_ppc_runs_is "$r" 4 "changed ref: pushing same commit to a different target ref runs the gate"
 
-  # --- override, salt and gate-file changes run the gate ---------------------
-  ( cd "$r" && GIT_GUARD_PREPUSH_CACHE=0 git push -q origin HEAD:refs/heads/on3 ) >"$log" 2>&1
-  t_ppc_runs_is "$r" 4 "GIT_GUARD_PREPUSH_CACHE=0 runs the gate despite the config"
+  # --- negative: changed remote misses -------------------------------------
+  git init -q --bare "$r.lab/mirror.git" || t_fail "fixture: mirror.git"
+  git -C "$r" remote add mirror "$r.lab/mirror.git"
+  ( cd "$r" && git push -q mirror HEAD:refs/heads/on1 ) >"$log" 2>&1; rc=$?
+  t_expect_rc 0 "$rc" "changed remote: push to mirror passes"
+  t_ppc_runs_is "$r" 5 "changed remote: pushing same ref to a different remote runs the gate"
+
+  # --- negative: changed previous remote tip (base) misses -----------------
+  t_ppc_reject_remote "$r.lab/remote.git" on
+  t_ppc_push "$r" "$log" HEAD:refs/heads/base1; rc=$?
+  t_ppc_runs_is "$r" 6 "changed base: initial push to base1 ran the gate"
+  t_ppc_reject_remote "$r.lab/remote.git" off
+  # Advance refs/heads/base1 on the remote so the next push has a non-zero remote tip.
+  _init_sha="$(git -C "$r" rev-parse HEAD)"
+  ( cd "$r" && printf 'base2\n' > base2.txt && git add base2.txt && git -c core.hooksPath=/dev/null commit -q -m "base2" ) || t_fail "fixture: base2"
+  _base2_sha="$(git -C "$r" rev-parse HEAD)"
+  git -C "$r.lab/remote.git" update-ref refs/heads/base1 "$_init_sha"
+  # Push base2 over old tip (_init_sha) with refusal -> caches (_init_sha -> _base2_sha).
+  t_ppc_reject_remote "$r.lab/remote.git" on
+  t_ppc_push "$r" "$log" HEAD:refs/heads/base1; rc=$?
+  t_ppc_runs_is "$r" 7 "changed base: first attempt against old tip ran the gate"
+  t_ppc_reject_remote "$r.lab/remote.git" off
+  # Reset remote ref to absent (0000...): remote base tip changed, must miss!
+  git -C "$r.lab/remote.git" update-ref -d refs/heads/base1
+  t_ppc_push "$r" "$log" HEAD:refs/heads/base1; rc=$?
+  t_expect_rc 0 "$rc" "changed base: push after remote tip change passes"
+  t_ppc_runs_is "$r" 8 "changed base: different previous remote tip runs the gate"
+  [ -n "$_base2_sha" ] || t_fail "fixture: base2 sha"
+
+  # --- negative: changed commit SHA with identical tree misses -------------
+  t_ppc_reject_remote "$r.lab/remote.git" on
+  t_ppc_push "$r" "$log" HEAD:refs/heads/sametree; rc=$?
+  t_ppc_runs_is "$r" 9 "same tree: first commit push ran the gate"
+  t_ppc_reject_remote "$r.lab/remote.git" off
+  ( cd "$r" && git -c core.hooksPath=/dev/null commit --amend -q -m "base2 amended same tree" ) || t_fail "fixture: amend"
+  t_ppc_push "$r" "$log" HEAD:refs/heads/sametree; rc=$?
+  t_expect_rc 0 "$rc" "same tree: amended commit push passes"
+  t_ppc_runs_is "$r" 10 "same tree: changed commit SHA with identical tree runs the gate"
+
+  # --- override, salt and dirty worktree -----------------------------------
+  t_ppc_reject_remote "$r.lab/remote.git" on
+  t_ppc_push "$r" "$log" HEAD:refs/heads/ovr1; rc=$?
+  t_ppc_runs_is "$r" 11 "override setup: cached ovr1"
+  t_ppc_reject_remote "$r.lab/remote.git" off
+  ( cd "$r" && GIT_GUARD_PREPUSH_CACHE=0 git push -q origin HEAD:refs/heads/ovr1 ) >"$log" 2>&1
+  t_ppc_runs_is "$r" 12 "GIT_GUARD_PREPUSH_CACHE=0 runs the gate despite cached identical transaction"
+
+  t_ppc_reject_remote "$r.lab/remote.git" on
+  t_ppc_push "$r" "$log" HEAD:refs/heads/salt1; rc=$?
+  t_ppc_runs_is "$r" 13 "salt setup: cached salt1"
+  t_ppc_reject_remote "$r.lab/remote.git" off
   ( cd "$r" && GIT_GUARD_PREPUSH_CACHE_SALT=toolchain-2 git push -q origin HEAD:refs/heads/salt1 ) >"$log" 2>&1
-  t_ppc_runs_is "$r" 5 "a new salt runs the gate"
+  t_ppc_runs_is "$r" 14 "a new salt runs the gate"
 
-  # --- dirty worktree --------------------------------------------------------
+  t_ppc_reject_remote "$r.lab/remote.git" on
+  t_ppc_push "$r" "$log" HEAD:refs/heads/dirty1; rc=$?
+  t_ppc_runs_is "$r" 15 "dirty setup: cached dirty1"
+  t_ppc_reject_remote "$r.lab/remote.git" off
   printf 'scratch\n' > "$r/untracked.txt"
   t_ppc_push "$r" "$log" HEAD:refs/heads/dirty1; rc=$?
   t_expect_rc 0 "$rc" "dirty: push passes"
-  t_ppc_runs_is "$r" 6 "dirty: an untracked file makes the gate run"
+  t_ppc_runs_is "$r" 16 "dirty: an untracked file makes the gate run"
   rm -f "$r/untracked.txt"
 
-  # --- a pushed ref whose tree is not HEAD's ---------------------------------
+  # --- a pushed ref whose tree is not HEAD's --------------------------------
   ( cd "$r" && git branch -q other && git checkout -q other && printf 'b\n' > b.txt &&
     git add b.txt && git -c core.hooksPath=/dev/null commit -q -m other && git checkout -q main ) || t_fail "fixture: branch other"
+  t_ppc_reject_remote "$r.lab/remote.git" on
+  t_ppc_push "$r" "$log" other:refs/heads/other; rc=$?
+  t_ppc_reject_remote "$r.lab/remote.git" off
   t_ppc_push "$r" "$log" other:refs/heads/other; rc=$?
   t_expect_rc 0 "$rc" "other tree: push passes"
-  t_ppc_runs_is "$r" 7 "other tree: a ref whose tree differs from HEAD runs the gate"
+  t_ppc_runs_is "$r" 18 "other tree: a ref whose tree differs from HEAD is never cached"
 
-  # --- a failing gate is never recorded --------------------------------------
+  # --- a failing gate is never recorded -------------------------------------
   ( cd "$r" && printf 'c\n' > c.txt && git add c.txt && git -c core.hooksPath=/dev/null commit -q -m c ) || t_fail "fixture: commit c"
   : > "$r.lab/fail"
   t_ppc_push "$r" "$log" HEAD:refs/heads/fail1; rc=$?
   if [ "$rc" -ne 0 ]; then t_ok "fail: a failing gate refuses the push (rc=$rc)"; else t_fail "fail: a failing gate refuses the push (rc=$rc)"; fi
-  t_ppc_push "$r" "$log" HEAD:refs/heads/fail2; rc=$?
-  if [ "$rc" -ne 0 ]; then t_ok "fail: the retry is refused again (rc=$rc)"; else t_fail "fail: the retry is refused again (rc=$rc)"; fi
-  t_ppc_runs_is "$r" 9 "fail: the retry ran the gate (a failure is never cached)"
+  t_ppc_push "$r" "$log" HEAD:refs/heads/fail1; rc=$?
+  if [ "$rc" -ne 0 ]; then t_ok "fail: identical retry is refused again (rc=$rc)"; else t_fail "fail: identical retry is refused again (rc=$rc)"; fi
+  t_ppc_runs_is "$r" 20 "fail: the retry ran the gate (a failure is never cached)"
   rm -f "$r.lab/fail"
-  t_ppc_push "$r" "$log" HEAD:refs/heads/fail3; rc=$?
+  t_ppc_push "$r" "$log" HEAD:refs/heads/fail1; rc=$?
   t_expect_rc 0 "$rc" "fail: once the gate passes the push passes"
-  t_ppc_runs_is "$r" 10 "fail: the passing run executed the gate"
+  t_ppc_runs_is "$r" 21 "fail: the passing run executed the gate"
 
-  # --- a changed gate file changes the key ------------------------------------
+  # --- a changed gate file changes the key ----------------------------------
+  t_ppc_reject_remote "$r.lab/remote.git" on
   t_ppc_push "$r" "$log" HEAD:refs/heads/gate1; rc=$?
-  t_ppc_runs_is "$r" 10 "gate: positive control, the same gate is served from the cache"
+  t_ppc_runs_is "$r" 22 "gate: initial run cached gate1"
   printf '# v2\n' >> "$r/.git-guard/pre-push.local"
-  t_ppc_push "$r" "$log" HEAD:refs/heads/gate2; rc=$?
+  t_ppc_reject_remote "$r.lab/remote.git" off
+  t_ppc_push "$r" "$log" HEAD:refs/heads/gate1; rc=$?
   t_expect_rc 0 "$rc" "gate: push with the changed gate passes"
-  t_ppc_runs_is "$r" 11 "gate: a changed gate file runs the gate"
+  t_ppc_runs_is "$r" 23 "gate: a changed gate file runs the gate"
+
+  # --- provider readiness: external downstream chmod -x & repo resolution ---
+  _ext="$r.lab/ext-gate.sh"
+  printf '#!/bin/sh\necho run >> "%s/runs"\nexit 0\n' "$r.lab" > "$_ext"
+  chmod +x "$_ext"
+  t_ppc_reject_remote "$r.lab/remote.git" on
+  ( cd "$r" && GIT_GUARD_DOWNSTREAM_PRE_PUSH="$_ext" git push -q origin HEAD:refs/heads/ext1 ) >"$log" 2>&1
+  t_ppc_runs_is "$r" 24 "ext provider: initial push ran external gate"
+  t_ppc_reject_remote "$r.lab/remote.git" off
+  if gg_is_windows; then
+    t_skip "ext provider: chmod -x non-executable mode NOT_TESTED on Windows"
+  else
+    chmod -x "$_ext"
+    ( cd "$r" && GIT_GUARD_DOWNSTREAM_PRE_PUSH="$_ext" git push -q origin HEAD:refs/heads/ext1 ) >"$log" 2>&1; rc=$?
+    t_expect_rc 1 "$rc" "ext provider: chmod -x blocks push instead of hitting cache"
+    grep -q 'git-guard BLOCK' "$log"; t_assert $? "ext provider: chmod -x refusal is LOUD"
+    chmod +x "$_ext"
+  fi
+  # Repo-resolution check: pushing via --git-dir from outside the worktree must BLOCK even when cached.
+  _outside="$r.lab/outside"
+  mkdir -p "$_outside"
+  ( cd "$_outside" && GIT_GUARD_DOWNSTREAM_PRE_PUSH="$_ext" git --git-dir="$r/.git" push -q origin HEAD:refs/heads/ext1 ) >"$log" 2>&1; rc=$?
+  t_expect_rc 1 "$rc" "repo resolution: out-of-worktree --git-dir push blocks instead of hitting cache"
+  grep -q 'git-guard BLOCK' "$log"; t_assert $? "repo resolution: refusal is LOUD"
+
+  # --- negative: unsuccessful hashing declines reuse ------------------------
+  # Cache a push first, then invoke hooks/pre-push directly with a PATH wrapper
+  # that makes git hash-object fail (calling git push directly lets git prepend
+  # GIT_EXEC_PATH ahead of PATH on Git for Windows).
+  t_ppc_reject_remote "$r.lab/remote.git" on
+  t_ppc_push "$r" "$log" HEAD:refs/heads/hashfail; rc=$?
+  t_ppc_runs_is "$r" 25 "hash failure setup: cached hashfail"
+  t_ppc_reject_remote "$r.lab/remote.git" off
+  _real_git="$(command -v git)"
+  _badgit="$r.lab/badgit"
+  mkdir -p "$_badgit"
+  printf '#!/bin/sh\nfor _a in "$@"; do [ "$_a" = "hash-object" ] && exit 1; done\nexec "%s" "$@"\n' "$_real_git" > "$_badgit/git"
+  chmod +x "$_badgit/git"
+  _hf_sha="$(git -C "$r" rev-parse HEAD)"
+  _hf_refs="$r.lab/hashfail.refs"
+  printf 'refs/heads/main %s refs/heads/hashfail 0000000000000000000000000000000000000000\n' "$_hf_sha" > "$_hf_refs"
+  ( cd "$r" && PATH="$_badgit:$PATH" sh "$GG_ROOT/hooks/pre-push" origin "$r.lab/remote.git" < "$_hf_refs" ) >"$log" 2>&1; rc=$?
+  t_expect_rc 0 "$rc" "hash failure: hook still succeeds by falling back to running the gate"
+  t_ppc_runs_is "$r" 26 "hash failure: failed provider hashing declines cache reuse and runs the gate"
+
+  # --- negative: dirty submodule under submodule.<name>.ignore=all ----------
+  _subsrc="$r.lab/subsrc"
+  mkdir -p "$_subsrc"
+  (
+    cd "$_subsrc" || exit 1
+    git init -q && git checkout -q -b main
+    printf 'sub1\n' > sub.txt
+    git add sub.txt && git -c core.hooksPath=/dev/null commit -q -m "sub init"
+  ) || t_fail "fixture: subsrc"
+  (
+    cd "$r" || exit 1
+    git -c protocol.file.allow=always -c core.hooksPath=/dev/null submodule -q add "$_subsrc" sub || exit 1
+    git config submodule.sub.ignore all
+    git add .gitmodules sub && git -c core.hooksPath=/dev/null commit -q -m "add sub"
+  ) || t_fail "fixture: add submodule"
+  t_ppc_reject_remote "$r.lab/remote.git" on
+  t_ppc_push "$r" "$log" HEAD:refs/heads/sub1; rc=$?
+  t_ppc_runs_is "$r" 27 "submodule setup: clean submodule push ran and cached"
+  t_ppc_reject_remote "$r.lab/remote.git" off
+  printf 'dirty-sub\n' >> "$r/sub/sub.txt"
+  t_ppc_push "$r" "$log" HEAD:refs/heads/sub1; rc=$?
+  t_expect_rc 0 "$rc" "submodule dirty: push passes by running gate"
+  t_ppc_runs_is "$r" 28 "submodule dirty: dirty submodule with ignore=all misses cache and runs the gate"
 
   gg_rmrepo "$r"; gg_rmrepo "$r.lab"
 }
