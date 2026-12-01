@@ -89,6 +89,22 @@ gg_is_windows() {
   case "$(uname -s 2>/dev/null || echo)" in MINGW*|MSYS*|CYGWIN*|Windows_NT) return 0 ;; *) return 1 ;; esac
 }
 
+# gg_native_symlinks — on Windows, export MSYS with winsymlinks:nativestrict
+# when a native symlink to a missing target can be made here, so fixture
+# `ln -s` calls create real (and, where intended, dangling) links. Keeps every
+# other MSYS option. No-op elsewhere, and when the probe fails.
+gg_native_symlinks() {
+  gg_is_windows || return 0
+  _gns_opts="$(printf '%s\n' "${MSYS:-}" | awk '{ for (i=1; i<=NF; i++) if ($i !~ /^winsymlinks(:|$)/) printf "%s ", $i }')"
+  _gns_dir="$(mktemp -d "${GG_T_TMPROOT:-/tmp}/gg-symlink-probe.XXXXXX")" || return 0
+  if MSYS="${_gns_opts}winsymlinks:nativestrict" ln -s "$_gns_dir/missing" "$_gns_dir/link" 2>/dev/null &&
+     [ -L "$_gns_dir/link" ]; then
+    MSYS="${_gns_opts}winsymlinks:nativestrict"; export MSYS
+  fi
+  rm -rf "$_gns_dir"
+  return 0
+}
+
 # --- hermetic temp repo ------------------------------------------------------
 # gg_mktemp_repo — create an isolated git repo in a fresh temp dir, echo its
 # path. The caller is responsible for `gg_rmrepo` (or relies on the suite-level
