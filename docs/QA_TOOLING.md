@@ -726,29 +726,33 @@ all of these hold:
 
 - the downstream provider is a runnable `GIT_GUARD_DOWNSTREAM_PRE_PUSH`,
   `.git-guard/pre-push.local` or lefthook (a `pre-commit` provider is never
-  cached), its files hash cleanly, and repository resolution matches the
-  pushed repository;
+  cached), its raw file bytes hash cleanly (`git hash-object --no-filters`),
+  and repository resolution matches the pushed repository;
 - the worktree is clean: no staged, unstaged, untracked, or submodule change
   (`--ignore-submodules=none`), and no `assume-unchanged` or `skip-worktree`
   index flags in the worktree or any initialized submodule (ignored files do
   not count);
 - every ref the push publishes has HEAD's tree, so the gate that ran in this
   worktree tested what is being published;
-- a record exists for the key, written after the same gate exited 0 in this
-  worktree for the exact same remote and ref transaction, and is younger than
-  `gitGuard.prepushCacheTtlMinutes` (default 1440).
+- a record exists for the key, written only after the same gate exited 0 in
+  this worktree and post-gate revalidation reproduced the exact pre-gate key
+  (any mid-gate edit to tracked files, index, HEAD, submodules or provider
+  skips recording), and is younger than `gitGuard.prepushCacheTtlMinutes`
+  (default 1440).
 
 The key hashes HEAD's commit and tree, the worktree path, git-guard's
 `VERSION`, the remote name and URL, the exact ref transaction stream (local
 ref, local commit, remote ref, previous remote tip), the provider identity
-(its kind plus verified content hashes of the hook file or lefthook config,
-any `lefthook-local` override and the lefthook version) and
-`GIT_GUARD_PREPUSH_CACHE_SALT`. Ignored files are invisible to the key, so a
-gate that reads build outputs or a toolchain should put their identity in the
-salt. Any change to the remote, target ref, remote tip, commit SHA, provider
-readiness, or submodule state misses the cache and runs the gate. A failed
-gate is never recorded. A hit prints `git-guard pre-push: downstream gate
-skipped: this clean tree passed it N min ago in this worktree` before the
+(its kind plus verified raw `--no-filters` content hashes of the hook file or
+lefthook config, any `lefthook-local` override and the lefthook version), the
+recursive submodule checkout state (initialized vs uninitialized plus each
+gitlink commit and path) and `GIT_GUARD_PREPUSH_CACHE_SALT`. Ignored files
+are invisible to the key, so a gate that reads build outputs or a toolchain
+should put their identity in the salt. Any change to the remote, target ref,
+remote tip, commit SHA, provider readiness, or submodule state (including
+initializing or deinitializing a submodule) misses the cache and runs the gate.
+A failed gate is never recorded. A hit prints `git-guard pre-push: downstream
+gate skipped: this clean tree passed it N min ago in this worktree` before the
 usual receipt. Records live in
 `$(git rev-parse --git-common-dir)/git-guard/prepush-pass/` and expire with
 the TTL. [tests/45-prepush-cache.t.sh](../tests/45-prepush-cache.t.sh) covers

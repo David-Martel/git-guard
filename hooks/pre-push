@@ -413,11 +413,15 @@ git_guard_scrubbed() (
 
 # A provider started that way must find the same repository git-guard inspected.
 # Otherwise it would qualify another directory, or none, and the push would pass.
-git_guard_require_provider_repo() {
+git_guard_provider_repo_matches() {
   _gg_seen="$(git_guard_scrubbed git rev-parse --absolute-git-dir 2>/dev/null)" || _gg_seen=""
   _gg_want="$([ -n "$git_guard_git_dir" ] && cd "$git_guard_git_dir" 2>/dev/null && pwd -P)" || _gg_want=""
   _gg_got="$([ -n "$_gg_seen" ] && cd "$_gg_seen" 2>/dev/null && pwd -P)" || _gg_got=""
-  if [ -z "$_gg_want" ] || [ "$_gg_got" != "$_gg_want" ]; then
+  [ -n "$_gg_want" ] && [ "$_gg_got" = "$_gg_want" ]
+}
+
+git_guard_require_provider_repo() {
+  if ! git_guard_provider_repo_matches; then
     printf '%s\n' \
       "git-guard BLOCK: pre-push providers would not run against the repository being pushed." \
       "  repository: ${git_guard_git_dir:-<unresolved>}" \
@@ -434,8 +438,10 @@ git_guard_require_provider_repo() {
 # the downstream gate below, and only that gate; every check above has already
 # run. The provider identity mirrors the dispatch below and is empty when no
 # gate would run or its file cannot be hashed, which disables the cache.
+# Hash raw bytes (--no-filters) so Git clean filters cannot collapse modified
+# provider files onto a previously cached hash.
 git_guard_hash_file() {
-  _gg_hf="$(git hash-object -- "$1" 2>/dev/null)" || return 1
+  _gg_hf="$(git hash-object --no-filters -- "$1" 2>/dev/null)" || return 1
   case "$_gg_hf" in ''|*[!0-9a-f]*) return 1 ;; esac
   printf '%s' "$_gg_hf"
 }
@@ -468,6 +474,7 @@ git_guard_provider_id() {
     return 1   # pre-commit or no provider: not cached
   fi
 }
+git_guard_cache_provider=""
 git_guard_cache_key=""
 git_guard_cache_hit=0
 if [ -n "$git_guard_stdin" ] && [ -f "$git_guard_hook_dir/common/prepush_cache.sh" ] &&
@@ -483,6 +490,7 @@ if [ -n "$git_guard_stdin" ] && [ -f "$git_guard_hook_dir/common/prepush_cache.s
     git_guard_cache_hit=1
   fi
 else
+  git_guard_cache_provider=""
   git_guard_cache_key=""
 fi
 
@@ -539,8 +547,21 @@ elif { [ -e "$git_guard_repo_root/.pre-commit-config.yaml" ] || [ -L "$git_guard
 fi
 
 # Every failing branch above exits, so reaching here means the gate passed.
+# Revalidate eligibility and recompute the full cache key after the gate exits
+# so mid-gate changes to the worktree, index, HEAD, submodules, or provider
+# cannot record a pass under the pre-gate key.
 if [ -n "$git_guard_cache_key" ] && [ "$git_guard_cache_hit" = 0 ]; then
-  sh "$git_guard_hook_dir/common/prepush_cache.sh" record "$git_guard_cache_key"
+  if sh "$git_guard_hook_dir/common/prepush_cache.sh" enabled &&
+     git_guard_provider_repo_matches &&
+     git_guard_cache_post_provider="$(git_guard_provider_id)" &&
+     [ -n "$git_guard_cache_post_provider" ] &&
+     [ "$git_guard_cache_post_provider" = "$git_guard_cache_provider" ] &&
+     git_guard_cache_post_key="$(sh "$git_guard_hook_dir/common/prepush_cache.sh" key "$git_guard_stdin" "$git_guard_cache_post_provider" "${1:-}" "${2:-}")" &&
+     [ "$git_guard_cache_post_key" = "$git_guard_cache_key" ]; then
+    sh "$git_guard_hook_dir/common/prepush_cache.sh" record "$git_guard_cache_post_key"
+  elif [ "${QA_DEBUG:-0}" = "1" ]; then
+    printf '%s\n' "git-guard pre-push: pass not cached: repository, submodule, or provider state changed during gate execution." >&2
+  fi
 fi
 
 git_guard_receipt
