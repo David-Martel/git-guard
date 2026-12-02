@@ -27,8 +27,10 @@
 #     submodule under submodule.<name>.ignore=all, hidden index flags in parent
 #     or submodule, uninitialized <-> initialized submodule transitions,
 #     mid-gate source edits restored afterward, clean-filtered provider edits,
-#     ref with a different tree, changed gate file, non-executable downstream
-#     provider, repo-resolution mismatch, and hash-object failure.
+#     clean-filtered tracked source edits (root repo, mid-gate post-validation,
+#     and initialized submodules), ref with a different tree, changed gate file,
+#     non-executable downstream provider, repo-resolution mismatch, and
+#     hash-object failure.
 # shellcheck shell=sh
 
 # t_ppc_repo — a repo whose ignored pre-push.local counts runs in "$lab/runs"
@@ -440,6 +442,91 @@ t_case_prepush_cache() {
   t_expect_rc 0 "$rc" "alternate GIT_INDEX_FILE record: clean retry after resetting default index passes"
   t_ppc_runs_is "$r" 48 "alternate GIT_INDEX_FILE record: dirty-default-index run was never cached for HEAD"
   if grep -q "$skip_re" "$log"; then t_fail "alternate GIT_INDEX_FILE record: no cached-pass line after reset"; else t_ok "alternate GIT_INDEX_FILE record: no cached-pass line after reset"; fi
+
+  # --- negative: clean-filtered tracked source edits (root, mid-gate, sub) --
+  # A Git clean filter that maps modified tracked source back to HEAD keeps
+  # `git status` clean. Raw tracked worktree hashing (--no-filters) must detect
+  # raw on-disk edits on both cache lookup and post-gate revalidation, in both
+  # the root repo and initialized submodules.
+  ( cd "$r" && printf 'pass-source\n' > filtered-src.txt && git add filtered-src.txt && git -c core.hooksPath=/dev/null commit -q -m "add filtered-src fixture" ) || t_fail "fixture: filtered-src commit"
+  printf 'filtered-src.txt filter=hidesrc\n' >> "$r/.git/info/attributes"
+  git -C "$r" config filter.hidesrc.clean 'cat >/dev/null; printf "pass-source\n"'
+  _fsrcgate="$r.lab/fsrc-gate.sh"
+  printf '#!/bin/sh\necho run >> "%s/runs"\nif [ "$(cat filtered-src.txt)" != "pass-source" ]; then\n  echo "filtered source check FAILED" >&2\n  exit 7\nfi\nexit 0\n' \
+    "$r.lab" > "$_fsrcgate"
+  chmod +x "$_fsrcgate"
+  t_ppc_reject_remote "$r.lab/remote.git" on
+  ( cd "$r" && GIT_GUARD_DOWNSTREAM_PRE_PUSH="$_fsrcgate" git push -q origin HEAD:refs/heads/fsrc1 ) >"$log" 2>&1
+  t_ppc_runs_is "$r" 49 "filtered source: initial clean push cached fsrc1"
+  printf 'fail-source\n' > "$r/filtered-src.txt"
+  _fsrc_st="$(git -C "$r" status --porcelain=v1 --untracked-files=all --ignore-submodules=none)"
+  if [ -z "$_fsrc_st" ]; then t_ok "filtered source: clean filter hides tracked edit from git status"; else t_fail "filtered source: expected clean status under filter, got: $_fsrc_st"; fi
+  t_ppc_reject_remote "$r.lab/remote.git" off
+  ( cd "$r" && GIT_GUARD_DOWNSTREAM_PRE_PUSH="$_fsrcgate" git push -q origin HEAD:refs/heads/fsrc1 ) >"$log" 2>&1; rc=$?
+  if [ "$rc" -ne 0 ]; then t_ok "filtered source: modified tracked file fails gate instead of reusing stale pass (rc=$rc)"; else t_fail "filtered source: modified tracked file fails gate instead of reusing stale pass (rc=$rc)"; fi
+  t_ppc_runs_is "$r" 50 "filtered source: raw content hash missed cache and ran the gate"
+  if grep -q "$skip_re" "$log"; then t_fail "filtered source: no cached-pass line for modified source"; else t_ok "filtered source: no cached-pass line for modified source"; fi
+  printf 'pass-source\n' > "$r/filtered-src.txt"
+  ( cd "$r" && GIT_GUARD_DOWNSTREAM_PRE_PUSH="$_fsrcgate" git push -q origin HEAD:refs/heads/fsrc1 ) >"$log" 2>&1; rc=$?
+  t_expect_rc 0 "$rc" "filtered source: restoring original passing bytes hits cache and passes"
+  t_ppc_runs_is "$r" 50 "filtered source: unchanged raw bytes still reuse cached pass"
+  grep -q "$skip_re" "$log"; t_assert $? "filtered source: restored bytes print cached-pass line"
+
+  # Post-gate revalidation under clean filter: a gate that mutates a filtered
+  # tracked file so it passes (while git status stays clean) must NOT record a
+  # pass for HEAD.
+  ( cd "$r" && printf 'fail-source\n' > filtered-mid.txt && git add filtered-mid.txt && git -c core.hooksPath=/dev/null commit -q -m "add filtered-mid fixture" ) || t_fail "fixture: filtered-mid commit"
+  printf 'filtered-mid.txt filter=hidemid\n' >> "$r/.git/info/attributes"
+  git -C "$r" config filter.hidemid.clean 'cat >/dev/null; printf "fail-source\n"'
+  _fmidgate="$r.lab/fmid-gate.sh"
+  printf '#!/bin/sh\necho run >> "%s/runs"\nif [ -e "%s/fmid-edit" ]; then\n  rm -f "%s/fmid-edit"\n  printf "pass-source\\n" > filtered-mid.txt\nfi\nif [ "$(cat filtered-mid.txt)" != "pass-source" ]; then\n  echo "filtered midgate check FAILED" >&2\n  exit 7\nfi\nexit 0\n' \
+    "$r.lab" "$r.lab" "$r.lab" > "$_fmidgate"
+  chmod +x "$_fmidgate"
+  : > "$r.lab/fmid-edit"
+  t_ppc_reject_remote "$r.lab/remote.git" on
+  ( cd "$r" && QA_DEBUG=1 GIT_GUARD_DOWNSTREAM_PRE_PUSH="$_fmidgate" git push -q origin HEAD:refs/heads/fmid1 ) >"$log" 2>&1
+  t_ppc_runs_is "$r" 51 "filtered mid-gate: gate ran and mutated filtered tracked file"
+  grep -q 'pass not cached' "$log"; t_assert $? "filtered mid-gate: QA_DEBUG=1 confirms post-gate revalidation skipped recording"
+  _fmid_st="$(git -C "$r" status --porcelain=v1 --untracked-files=all --ignore-submodules=none)"
+  if [ -z "$_fmid_st" ]; then t_ok "filtered mid-gate: clean filter hid mid-gate edit from git status"; else t_fail "filtered mid-gate: expected clean status under filter, got: $_fmid_st"; fi
+  printf 'fail-source\n' > "$r/filtered-mid.txt"
+  t_ppc_reject_remote "$r.lab/remote.git" off
+  ( cd "$r" && GIT_GUARD_DOWNSTREAM_PRE_PUSH="$_fmidgate" git push -q origin HEAD:refs/heads/fmid1 ) >"$log" 2>&1; rc=$?
+  if [ "$rc" -ne 0 ]; then t_ok "filtered mid-gate: retry after restoring HEAD fails gate instead of reusing pass (rc=$rc)"; else t_fail "filtered mid-gate: retry after restoring HEAD fails gate instead of reusing pass (rc=$rc)"; fi
+  t_ppc_runs_is "$r" 52 "filtered mid-gate: post-gate revalidation prevented caching modified filtered pass"
+  if grep -q "$skip_re" "$log"; then t_fail "filtered mid-gate: no cached-pass line after restore"; else t_ok "filtered mid-gate: no cached-pass line after restore"; fi
+
+  # Submodule clean filter: editing a tracked file inside an initialized
+  # submodule while the submodule's clean filter keeps both submodule and root
+  # git status clean must still miss the cache and run the gate.
+  (
+    cd "$r/sub" || exit 1
+    _sub_attr="$(git rev-parse --git-path info/attributes)" || exit 1
+    mkdir -p "$(dirname "$_sub_attr")" || exit 1
+    printf 'sub.txt filter=subhide\n' >> "$_sub_attr"
+    git config filter.subhide.clean 'cat >/dev/null; printf "sub1\n"'
+  ) || t_fail "fixture: submodule clean filter"
+  _fsubgate="$r.lab/fsub-gate.sh"
+  printf '#!/bin/sh\necho run >> "%s/runs"\nif [ "$(cat sub/sub.txt)" != "sub1" ]; then\n  echo "filtered submodule check FAILED" >&2\n  exit 7\nfi\nexit 0\n' \
+    "$r.lab" > "$_fsubgate"
+  chmod +x "$_fsubgate"
+  t_ppc_reject_remote "$r.lab/remote.git" on
+  ( cd "$r" && GIT_GUARD_DOWNSTREAM_PRE_PUSH="$_fsubgate" git push -q origin HEAD:refs/heads/fsub1 ) >"$log" 2>&1
+  t_ppc_runs_is "$r" 53 "filtered submodule: initial clean push cached fsub1"
+  printf 'sub2\n' > "$r/sub/sub.txt"
+  _fsub_root_st="$(git -C "$r" status --porcelain=v1 --untracked-files=all --ignore-submodules=none)"
+  _fsub_sub_st="$(git -C "$r/sub" status --porcelain=v1 --untracked-files=all --ignore-submodules=none)"
+  if [ -z "$_fsub_root_st" ] && [ -z "$_fsub_sub_st" ]; then
+    t_ok "filtered submodule: clean filter hides submodule edit from both root and submodule status"
+  else
+    t_fail "filtered submodule: expected clean status under filter (root='$_fsub_root_st', sub='$_fsub_sub_st')"
+  fi
+  t_ppc_reject_remote "$r.lab/remote.git" off
+  ( cd "$r" && GIT_GUARD_DOWNSTREAM_PRE_PUSH="$_fsubgate" git push -q origin HEAD:refs/heads/fsub1 ) >"$log" 2>&1; rc=$?
+  if [ "$rc" -ne 0 ]; then t_ok "filtered submodule: modified submodule file fails gate instead of reusing stale pass (rc=$rc)"; else t_fail "filtered submodule: modified submodule file fails gate instead of reusing stale pass (rc=$rc)"; fi
+  t_ppc_runs_is "$r" 54 "filtered submodule: submodule raw content hash missed cache and ran the gate"
+  if grep -q "$skip_re" "$log"; then t_fail "filtered submodule: no cached-pass line for modified submodule"; else t_ok "filtered submodule: no cached-pass line for modified submodule"; fi
+  printf 'sub1\n' > "$r/sub/sub.txt"
 
   gg_rmrepo "$_subsrc"; gg_rmrepo "$r"; gg_rmrepo "$r.lab"
 }

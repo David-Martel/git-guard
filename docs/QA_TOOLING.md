@@ -740,13 +740,16 @@ all of these hold:
   skips recording), and is younger than `gitGuard.prepushCacheTtlMinutes`
   (default 1440).
 
-The key hashes HEAD's commit and tree, the worktree path, git-guard's
+The key hashes HEAD's commit and tree, the raw on-disk tracked worktree content
+digest (`git hash-object --no-filters`, so Git clean filters cannot hide
+tracked source edits from `git status`), the worktree path, git-guard's
 `VERSION`, the remote name and URL, the exact ref transaction stream (local
 ref, local commit, remote ref, previous remote tip), the provider identity
 (its kind plus verified raw `--no-filters` content hashes of the hook file or
 lefthook config, any `lefthook-local` override and the lefthook version), the
-recursive submodule checkout state (initialized vs uninitialized plus each
-gitlink commit and path) and `GIT_GUARD_PREPUSH_CACHE_SALT`. Ignored files
+recursive submodule checkout state (initialized vs uninitialized, each gitlink
+commit and path, plus each initialized submodule's raw tracked worktree content
+digest) and `GIT_GUARD_PREPUSH_CACHE_SALT`. Ignored files
 are invisible to the key, so a gate that reads build outputs or a toolchain
 should put their identity in the salt. Any change to the remote, target ref,
 remote tip, commit SHA, provider readiness, or submodule state (including

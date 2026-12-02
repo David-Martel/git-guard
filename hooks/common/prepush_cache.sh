@@ -28,16 +28,19 @@
 #   * a record exists for the key, written only after the same gate exited 0
 #     and post-gate revalidation reproduced the exact same key, and is younger
 #     than gitGuard.prepushCacheTtlMinutes (default 1440).
-# The key hashes: HEAD's commit and tree, this worktree's path, git-guard's
-# VERSION, the push remote name and URL, the exact ref transaction stream
-# (local ref, local commit, remote ref, previous remote tip), the provider
-# identity (its kind plus verified raw content hashes of the hook file or
-# config, any lefthook-local overrides and the lefthook version), the recursive
-# submodule checkout state (initialized vs uninitialized plus each gitlink SHA
-# and path) and GIT_GUARD_PREPUSH_CACHE_SALT, which a repo can set to anything
-# else its gate depends on (a toolchain version, a lockfile hash). Only an
-# identical retry of the same push transaction hits; a failed gate is never
-# recorded. Records live in <git-common-dir>/git-guard/prepush-pass/<key>.
+# The key hashes: HEAD's commit and tree, the raw on-disk tracked worktree
+# content digest (--no-filters, so Git clean filters cannot hide tracked edits
+# from git status), this worktree's path, git-guard's VERSION, the push remote
+# name and URL, the exact ref transaction stream (local ref, local commit,
+# remote ref, previous remote tip), the provider identity (its kind plus
+# verified raw content hashes of the hook file or config, any lefthook-local
+# overrides and the lefthook version), the recursive submodule checkout state
+# (initialized vs uninitialized, each gitlink SHA and path, plus each
+# initialized submodule's raw tracked worktree content digest) and
+# GIT_GUARD_PREPUSH_CACHE_SALT, which a repo can set to anything else its gate
+# depends on (a toolchain version, a lockfile hash). Only an identical retry of
+# the same push transaction hits; a failed gate is never recorded. Records live
+# in <git-common-dir>/git-guard/prepush-pass/<key>.
 #
 # Subcommands (all print nothing on stdout except `key`):
 #   enabled                                     exit 0 when the cache is on
@@ -89,12 +92,79 @@ gg_pc_scrub_git_env() {
   done
 }
 
+# gg_pc_worktree_content_digest — hash the index path/mode listing together
+# with the raw on-disk bytes (--no-filters) of every tracked regular file in
+# the current repository (CWD must be the repo root in a scrubbed Git env),
+# printing one hex digest on stdout. Clean filters (filter.<name>.clean /
+# .process), ident, working-tree-encoding and CRLF rules can keep `git status`
+# clean while tracked source on disk differs; hashing raw bytes binds cache
+# reuse and post-gate revalidation to the actual files the gate reads. Fails
+# closed on any unreadable index, unmerged/unknown entry, missing/unhashable
+# file, or output count mismatch.
+gg_pc_worktree_content_digest() (
+  _ls_tmp="$(mktemp "${TMPDIR:-/tmp}/git-guard-ppc-idx.XXXXXX" 2>/dev/null)" || exit 1
+  _paths_tmp="$(mktemp "${TMPDIR:-/tmp}/git-guard-ppc-paths.XXXXXX" 2>/dev/null)" || {
+    rm -f "$_ls_tmp"
+    exit 1
+  }
+  _oids_tmp="$(mktemp "${TMPDIR:-/tmp}/git-guard-ppc-oids.XXXXXX" 2>/dev/null)" || {
+    rm -f "$_ls_tmp" "$_paths_tmp"
+    exit 1
+  }
+  trap 'rm -f "$_ls_tmp" "$_paths_tmp" "$_oids_tmp"' EXIT
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+
+  git -c core.quotePath=true ls-files -s > "$_ls_tmp" 2>/dev/null || exit 1
+  awk -F '\t' '
+    BEGIN { bad = 0 }
+    {
+      if (NF != 2 || $2 == "") { bad = 1; exit 1 }
+      if ($1 ~ /^(100644|100755) [0-9a-f]+ 0$/) {
+        print $2
+      } else if ($1 ~ /^(120000|160000) [0-9a-f]+ 0$/) {
+        # Symlinks and gitlinks never pass through clean filters; gitlinks
+        # are validated and hashed recursively by gg_pc_submodule_state.
+      } else {
+        bad = 1; exit 1
+      }
+    }
+    END { if (bad) exit 1 }
+  ' "$_ls_tmp" > "$_paths_tmp" 2>/dev/null || exit 1
+
+  if [ -s "$_paths_tmp" ]; then
+    git hash-object --no-filters --stdin-paths < "$_paths_tmp" > "$_oids_tmp" 2>/dev/null || exit 1
+    _want_n="$(wc -l < "$_paths_tmp" 2>/dev/null | tr -d '[:space:]')" || exit 1
+    case "$_want_n" in ''|*[!0-9]*) exit 1 ;; esac
+    awk -v want="$_want_n" '
+      BEGIN { bad = 0; n = 0 }
+      {
+        if ($0 !~ /^[0-9a-f]+$/ || length($0) < 40) { bad = 1; exit 1 }
+        n++
+      }
+      END { if (bad || n != (want + 0)) exit 1 }
+    ' "$_oids_tmp" 2>/dev/null || exit 1
+  else
+    : > "$_oids_tmp" || exit 1
+  fi
+
+  _digest="$({
+    printf 'ls-files\n'
+    cat "$_ls_tmp"
+    printf 'raw-oids\n'
+    cat "$_oids_tmp"
+  } | git hash-object --no-filters --stdin 2>/dev/null)" || exit 1
+  case "$_digest" in ''|*[!0-9a-f]*) exit 1 ;; esac
+  printf '%s\n' "$_digest"
+)
+
 # gg_pc_provider_context_clean TOP CALLER_GIT_DIR HEAD_COMMIT HEAD_TREE —
 # verify that under the exact scrubbed environment providers execute in
 # (hooks/pre-push's git_guard_scrubbed: cd TOP with GIT_INDEX_FILE, GIT_DIR,
 # GIT_WORK_TREE, etc. unset), Git resolves the same physical repository and
 # HEAD, has a completely clean default index/worktree, and has no hidden index
-# flags (assume-unchanged / skip-worktree) in the default index.
+# flags (assume-unchanged / skip-worktree) in the default index, then print the
+# raw tracked worktree content digest on stdout.
 gg_pc_provider_context_clean() (
   _pc_top="$1"; _pc_caller_gd="$2"; _pc_head="$3"; _pc_tree="$4"
   _want_gd="$(cd "$_pc_caller_gd" 2>/dev/null && pwd -P)" || exit 1
@@ -113,7 +183,7 @@ gg_pc_provider_context_clean() (
   _prov_status="$(git status --porcelain=v1 --untracked-files=all --ignore-submodules=none 2>/dev/null)" || exit 1
   [ -z "$_prov_status" ] || exit 1
   gg_pc_no_hidden_index_flags_repo "$_pc_top" || exit 1
-  exit 0
+  gg_pc_worktree_content_digest || exit 1
 )
 
 # gg_pc_no_hidden_index_flags_repo REPO — exit 0 only when every index entry in
@@ -136,8 +206,10 @@ gg_pc_no_hidden_index_flags_repo() {
 # gg_pc_submodule_state REPO TREE PREFIX DEPTH — inspect every gitlink in TREE
 # recursively, verify initialized submodules are clean, synced to their gitlink
 # commit, free of hidden index flags and free of in-progress Git operations,
-# and emit deterministic `init <sha> <path>` / `uninit <sha> <path>` lines on
-# stdout. Subshell body keeps each recursion level's variables and traps private.
+# hash each initialized submodule's raw tracked worktree bytes (--no-filters),
+# and emit deterministic `init <sha> <digest> <path>` / `uninit <sha> <path>`
+# lines on stdout. Subshell body keeps each recursion level's variables and
+# traps private.
 gg_pc_submodule_state() (
   _sm_repo="$1"; _sm_tree="$2"; _sm_prefix="$3"; _sm_depth="$4"
   [ "$_sm_depth" -lt 16 ] || exit 1
@@ -197,7 +269,9 @@ gg_pc_submodule_state() (
       _sub_status="$(git status --porcelain=v1 --untracked-files=all --ignore-submodules=none 2>/dev/null)" || exit 1
       [ -z "$_sub_status" ] || exit 1
       gg_pc_no_hidden_index_flags_repo "$_sub" || exit 1
-      printf 'init %s %s\n' "$_sha" "$_shown" || exit 1
+      _sub_digest="$(gg_pc_worktree_content_digest)" || exit 1
+      case "$_sub_digest" in ''|*[!0-9a-f]*) exit 1 ;; esac
+      printf 'init %s %s %s\n' "$_sha" "$_sub_digest" "$_shown" || exit 1
       gg_pc_submodule_state "$_sub" "$_sub_tree" "$_shown/" $((_sm_depth + 1)) || exit 1
     ) || exit 1
   done < "$_links_tmp"
@@ -228,7 +302,8 @@ gg_pc_key() {
   _status="$(git status --porcelain=v1 --untracked-files=all --ignore-submodules=none 2>/dev/null)" || return 1
   [ -z "$_status" ] || return 1
   gg_pc_no_hidden_index_flags_repo "$_top" || return 1
-  gg_pc_provider_context_clean "$_top" "$_caller_git_dir" "$_head_commit" "$_head_tree" || return 1
+  _content_digest="$(gg_pc_provider_context_clean "$_top" "$_caller_git_dir" "$_head_commit" "$_head_tree")" || return 1
+  case "$_content_digest" in ''|*[!0-9a-f]*) return 1 ;; esac
   _published=0
   _tx=""
   _nl='
@@ -251,8 +326,8 @@ gg_pc_key() {
   fi
   _version="$(cat "$(dirname "$0")/../../VERSION" 2>/dev/null)" || _version=unknown
   _key="$({
-    printf 'git-guard-prepush-pass/v3\nhead %s\ntree %s\nworktree %s\nversion %s\nremote %s\nurl %s\nprovider %s\nsalt %s\nsubmodules\n' \
-      "$_head_commit" "$_head_tree" "$_top" "$_version" "$_remote_name" "$_remote_url" "$_provider" "${GIT_GUARD_PREPUSH_CACHE_SALT:-}"
+    printf 'git-guard-prepush-pass/v4\nhead %s\ntree %s\ncontent %s\nworktree %s\nversion %s\nremote %s\nurl %s\nprovider %s\nsalt %s\nsubmodules\n' \
+      "$_head_commit" "$_head_tree" "$_content_digest" "$_top" "$_version" "$_remote_name" "$_remote_url" "$_provider" "${GIT_GUARD_PREPUSH_CACHE_SALT:-}"
     cat "$_sub_tmp"
     printf 'refs\n%s' "$_tx"
   } | git hash-object --no-filters --stdin 2>/dev/null)" || { rm -f "$_sub_tmp"; return 1; }
