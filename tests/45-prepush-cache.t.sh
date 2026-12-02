@@ -405,5 +405,41 @@ t_case_prepush_cache() {
   t_ppc_runs_is "$r" 44 "clean filter: --no-filters detects raw provider byte change and runs the gate"
   if grep -q "$skip_re" "$log"; then t_fail "clean filter: no cached-pass line for modified provider"; else t_ok "clean filter: no cached-pass line for modified provider"; fi
 
+  # --- negative: clean alternate GIT_INDEX_FILE cannot hide dirty default index ---
+  # hooks/pre-push scrubs GIT_INDEX_FILE before running providers, so a provider
+  # inspects the repository's default index. Staging into the default index while
+  # passing a clean alternate GIT_INDEX_FILE must miss the cache (and refuse to
+  # record a pass) instead of bypassing a provider that rejects the push.
+  _idxgate="$r.lab/idx-gate.sh"
+  printf '#!/bin/sh\necho run >> "%s/runs"\nif ! git diff --cached --quiet; then\n  echo "default index check FAILED" >&2\n  exit 7\nfi\nexit 0\n' \
+    "$r.lab" > "$_idxgate"
+  chmod +x "$_idxgate"
+  t_ppc_reject_remote "$r.lab/remote.git" on
+  ( cd "$r" && GIT_GUARD_DOWNSTREAM_PRE_PUSH="$_idxgate" git push -q origin HEAD:refs/heads/altidx1 ) >"$log" 2>&1
+  t_ppc_runs_is "$r" 45 "alternate GIT_INDEX_FILE: initial clean push cached altidx1"
+  _clean_idx="$r.lab/clean.index"
+  cp "$r/.git/index" "$_clean_idx" || t_fail "fixture: copy clean index"
+  # Modify ONLY the default index while keeping worktree files identical to HEAD.
+  ( cd "$r" && printf 'staged-only\n' > a.txt && git add a.txt && git show HEAD:a.txt > a.txt ) || t_fail "fixture: dirty default index"
+  _alt_st="$(cd "$r" && GIT_INDEX_FILE="$_clean_idx" git status --porcelain=v1 --untracked-files=all --ignore-submodules=none)"
+  if [ -z "$_alt_st" ]; then t_ok "alternate GIT_INDEX_FILE: caller index appears clean while default index is dirty"; else t_fail "alternate GIT_INDEX_FILE: expected clean caller index, got: $_alt_st"; fi
+  t_ppc_reject_remote "$r.lab/remote.git" off
+  ( cd "$r" && GIT_INDEX_FILE="$_clean_idx" GIT_GUARD_DOWNSTREAM_PRE_PUSH="$_idxgate" git push -q origin HEAD:refs/heads/altidx1 ) >"$log" 2>&1; rc=$?
+  if [ "$rc" -ne 0 ]; then t_ok "alternate GIT_INDEX_FILE: dirty default index rejects push instead of hitting cache (rc=$rc)"; else t_fail "alternate GIT_INDEX_FILE: dirty default index rejects push instead of hitting cache (rc=$rc)"; fi
+  t_ppc_runs_is "$r" 46 "alternate GIT_INDEX_FILE: provider-context check missed cache and ran the gate"
+  if grep -q "$skip_re" "$log"; then t_fail "alternate GIT_INDEX_FILE: no cached-pass line"; else t_ok "alternate GIT_INDEX_FILE: no cached-pass line"; fi
+
+  # Record-side protection: a pass run while default index is dirty under a clean
+  # alternate GIT_INDEX_FILE must never be recorded for clean HEAD.
+  t_ppc_reject_remote "$r.lab/remote.git" on
+  ( cd "$r" && GIT_INDEX_FILE="$_clean_idx" GIT_GUARD_DOWNSTREAM_PRE_PUSH="$_ext" git push -q origin HEAD:refs/heads/altidx2 ) >"$log" 2>&1
+  t_ppc_runs_is "$r" 47 "alternate GIT_INDEX_FILE record: gate ran under dirty default index"
+  ( cd "$r" && git reset -q HEAD -- a.txt ) || t_fail "fixture: reset default index"
+  t_ppc_reject_remote "$r.lab/remote.git" off
+  ( cd "$r" && GIT_GUARD_DOWNSTREAM_PRE_PUSH="$_ext" git push -q origin HEAD:refs/heads/altidx2 ) >"$log" 2>&1; rc=$?
+  t_expect_rc 0 "$rc" "alternate GIT_INDEX_FILE record: clean retry after resetting default index passes"
+  t_ppc_runs_is "$r" 48 "alternate GIT_INDEX_FILE record: dirty-default-index run was never cached for HEAD"
+  if grep -q "$skip_re" "$log"; then t_fail "alternate GIT_INDEX_FILE record: no cached-pass line after reset"; else t_ok "alternate GIT_INDEX_FILE record: no cached-pass line after reset"; fi
+
   gg_rmrepo "$_subsrc"; gg_rmrepo "$r"; gg_rmrepo "$r.lab"
 }

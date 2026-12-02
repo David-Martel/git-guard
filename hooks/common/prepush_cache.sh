@@ -74,6 +74,48 @@ gg_pc_ttl_seconds() {
 
 gg_pc_now() { date +%s; }
 
+# gg_pc_scrub_git_env — clear the same Git repo/index/object-store env vars
+# that hooks/pre-push's git_guard_scrubbed clears before invoking a provider
+# (keeping GIT_CONFIG_PARAMETERS and GIT_CONFIG_COUNT). Call only in a subshell.
+gg_pc_scrub_git_env() {
+  _local_vars="$(git rev-parse --local-env-vars 2>/dev/null)" || return 1
+  [ -n "$_local_vars" ] || return 1
+  # shellcheck disable=SC2086  # word-split list of Git env var names
+  for _gv in $_local_vars; do
+    case "$_gv" in
+      GIT_CONFIG_PARAMETERS|GIT_CONFIG_COUNT) ;;
+      *) unset "$_gv" ;;
+    esac
+  done
+}
+
+# gg_pc_provider_context_clean TOP CALLER_GIT_DIR HEAD_COMMIT HEAD_TREE —
+# verify that under the exact scrubbed environment providers execute in
+# (hooks/pre-push's git_guard_scrubbed: cd TOP with GIT_INDEX_FILE, GIT_DIR,
+# GIT_WORK_TREE, etc. unset), Git resolves the same physical repository and
+# HEAD, has a completely clean default index/worktree, and has no hidden index
+# flags (assume-unchanged / skip-worktree) in the default index.
+gg_pc_provider_context_clean() (
+  _pc_top="$1"; _pc_caller_gd="$2"; _pc_head="$3"; _pc_tree="$4"
+  _want_gd="$(cd "$_pc_caller_gd" 2>/dev/null && pwd -P)" || exit 1
+  [ -n "$_want_gd" ] || exit 1
+  gg_pc_scrub_git_env || exit 1
+  cd "$_pc_top" >/dev/null 2>&1 || exit 1
+  _cdup="$(git rev-parse --show-cdup 2>/dev/null)" || exit 1
+  [ -z "$_cdup" ] || exit 1
+  _seen_gd="$(git rev-parse --absolute-git-dir 2>/dev/null)" || exit 1
+  _got_gd="$(cd "$_seen_gd" 2>/dev/null && pwd -P)" || exit 1
+  [ "$_got_gd" = "$_want_gd" ] || exit 1
+  _prov_head="$(git rev-parse --verify --quiet 'HEAD^{commit}' 2>/dev/null)" || exit 1
+  [ "$_prov_head" = "$_pc_head" ] || exit 1
+  _prov_tree="$(git rev-parse --verify --quiet 'HEAD^{tree}' 2>/dev/null)" || exit 1
+  [ "$_prov_tree" = "$_pc_tree" ] || exit 1
+  _prov_status="$(git status --porcelain=v1 --untracked-files=all --ignore-submodules=none 2>/dev/null)" || exit 1
+  [ -z "$_prov_status" ] || exit 1
+  gg_pc_no_hidden_index_flags_repo "$_pc_top" || exit 1
+  exit 0
+)
+
 # gg_pc_no_hidden_index_flags_repo REPO — exit 0 only when every index entry in
 # REPO has a plain cached flag (`H `). `git status` honors assume-unchanged and
 # skip-worktree, which could otherwise let a gate pass against substituted
@@ -140,15 +182,7 @@ gg_pc_submodule_state() (
       continue
     fi
     (
-      _local_vars="$(git rev-parse --local-env-vars 2>/dev/null)" || exit 1
-      [ -n "$_local_vars" ] || exit 1
-      # shellcheck disable=SC2086  # word-split list of Git env var names
-      for _gv in $_local_vars; do
-        case "$_gv" in
-          GIT_CONFIG_PARAMETERS|GIT_CONFIG_COUNT) ;;
-          *) unset "$_gv" ;;
-        esac
-      done
+      gg_pc_scrub_git_env || exit 1
       cd "$_sub" >/dev/null 2>&1 || exit 1
       _cdup="$(git rev-parse --show-cdup 2>/dev/null)" || exit 1
       [ -z "$_cdup" ] || exit 1
@@ -183,13 +217,18 @@ gg_pc_key() {
   [ -n "$_head_tree" ] || return 1
   _top="$(git rev-parse --show-toplevel 2>/dev/null)" || return 1
   [ -n "$_top" ] || return 1
+  _caller_git_dir="$(git rev-parse --absolute-git-dir 2>/dev/null)" || return 1
+  [ -n "$_caller_git_dir" ] || return 1
   # Clean worktree, untracked files and submodules included (never honor
   # submodule.<name>.ignore=all), and no assume-unchanged / skip-worktree index
-  # flags hiding tracked edits. A status or index listing that cannot be read
-  # is not clean.
+  # flags hiding tracked edits — checked in BOTH the caller's environment and
+  # the scrubbed provider environment (where hooks/pre-push unsets
+  # GIT_INDEX_FILE et al.). A status or index listing that cannot be read is
+  # not clean.
   _status="$(git status --porcelain=v1 --untracked-files=all --ignore-submodules=none 2>/dev/null)" || return 1
   [ -z "$_status" ] || return 1
   gg_pc_no_hidden_index_flags_repo "$_top" || return 1
+  gg_pc_provider_context_clean "$_top" "$_caller_git_dir" "$_head_commit" "$_head_tree" || return 1
   _published=0
   _tx=""
   _nl='
@@ -206,7 +245,7 @@ gg_pc_key() {
   done < "$_refs"
   [ "$_published" = 1 ] || return 1
   _sub_tmp="$(mktemp "${TMPDIR:-/tmp}/git-guard-ppc-sub.XXXXXX" 2>/dev/null)" || return 1
-  if ! gg_pc_submodule_state "$_top" "$_head_tree" "" 0 > "$_sub_tmp"; then
+  if ! ( gg_pc_scrub_git_env || exit 1; gg_pc_submodule_state "$_top" "$_head_tree" "" 0 ) > "$_sub_tmp"; then
     rm -f "$_sub_tmp"
     return 1
   fi
