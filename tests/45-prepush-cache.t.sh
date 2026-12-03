@@ -556,5 +556,22 @@ t_case_prepush_cache() {
   t_expect_rc 0 "$rc" "provider precedence: removing shadowing dir restores cached lefthook pass"
   grep -q "$skip_re" "$log"; t_assert $? "provider precedence: restored lefthook prints cached-pass line"
 
+  # Local lefthook override path sensitivity: renaming an ignored override from
+  # lefthook-local.yml to lefthook-local.toml with identical content changes how
+  # lefthook parses it, so provider identity must include the override path and
+  # miss the cache.
+  printf 'lefthook-local.*\n' >> "$r/.git/info/exclude"
+  printf 'pre-push:\n  commands:\n    noop:\n      run: "true"\n' > "$r/lefthook-local.yml"
+  t_ppc_reject_remote "$r.lab/remote.git" on
+  ( cd "$r" && PATH="$_lhbin:$PATH" GIT_GUARD_DOWNSTREAM_PRE_PUSH="" git push -q origin HEAD:refs/heads/lhov1 ) >"$log" 2>&1
+  t_ppc_runs_is "$r" 56 "lefthook override path: initial lefthook-local.yml push cached lhov1"
+  mv "$r/lefthook-local.yml" "$r/lefthook-local.toml"
+  t_ppc_reject_remote "$r.lab/remote.git" off
+  ( cd "$r" && PATH="$_lhbin:$PATH" GIT_GUARD_DOWNSTREAM_PRE_PUSH="" git push -q origin HEAD:refs/heads/lhov1 ) >"$log" 2>&1; rc=$?
+  t_expect_rc 0 "$rc" "lefthook override path: push after renaming .yml to .toml succeeds via fresh run"
+  t_ppc_runs_is "$r" 57 "lefthook override path: renaming .yml to .toml with same bytes misses cache"
+  if grep -q "$skip_re" "$log"; then t_fail "lefthook override path: no cached-pass line after rename"; else t_ok "lefthook override path: no cached-pass line after rename"; fi
+  rm -f "$r/lefthook-local.toml"
+
   gg_rmrepo "$_subsrc"; gg_rmrepo "$r"; gg_rmrepo "$r.lab"
 }

@@ -466,7 +466,9 @@ git_guard_provider_id() {
       for _gg_pc_ext in yml yaml json toml; do
         if [ -f "$git_guard_repo_root/$_gg_pc_local.$_gg_pc_ext" ]; then
           _gg_pc_lh="$(git_guard_hash_file "$git_guard_repo_root/$_gg_pc_local.$_gg_pc_ext")" || return 1
-          _gg_pc_out="$_gg_pc_out $_gg_pc_lh"
+          _gg_pc_out="$_gg_pc_out $_gg_pc_local.$_gg_pc_ext=$_gg_pc_lh"
+        elif [ -e "$git_guard_repo_root/$_gg_pc_local.$_gg_pc_ext" ] || [ -L "$git_guard_repo_root/$_gg_pc_local.$_gg_pc_ext" ]; then
+          return 1
         fi
       done
     done
