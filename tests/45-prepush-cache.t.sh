@@ -528,5 +528,33 @@ t_case_prepush_cache() {
   if grep -q "$skip_re" "$log"; then t_fail "filtered submodule: no cached-pass line for modified submodule"; else t_ok "filtered submodule: no cached-pass line for modified submodule"; fi
   printf 'sub1\n' > "$r/sub/sub.txt"
 
+  # Provider precedence mismatch: after caching a lefthook pass, creating an
+  # ignored executable directory at .git-guard/pre-push.local must NOT fall
+  # through to the cached lefthook identity — dispatch selects pre-push.local
+  # because it is executable and fails loudly, so the cache must miss and let
+  # dispatch fail.
+  _lhbin="$r.lab/lhbin"
+  mkdir -p "$_lhbin"
+  printf '#!/bin/sh\nif [ "$1" = "version" ]; then echo "1.99.0"; exit 0; fi\necho run >> "%s/runs"\nexit 0\n' \
+    "$r.lab" > "$_lhbin/lefthook"
+  chmod +x "$_lhbin/lefthook"
+  ( cd "$r" && printf 'pre-push:\n  commands:\n    noop:\n      run: "true"\n' > lefthook.yml && git add lefthook.yml && git -c core.hooksPath=/dev/null commit -q -m "add lefthook.yml fixture" ) || t_fail "fixture: lefthook.yml commit"
+  rm -rf "$r/.git-guard/pre-push.local"
+  printf '.git-guard/\n' >> "$r/.git/info/exclude"
+  t_ppc_reject_remote "$r.lab/remote.git" on
+  ( cd "$r" && PATH="$_lhbin:$PATH" GIT_GUARD_DOWNSTREAM_PRE_PUSH="" git push -q origin HEAD:refs/heads/lhdir1 ) >"$log" 2>&1
+  t_ppc_runs_is "$r" 55 "provider precedence: initial lefthook push cached lhdir1"
+  mkdir -p "$r/.git-guard/pre-push.local"
+  chmod +x "$r/.git-guard/pre-push.local"
+  t_ppc_reject_remote "$r.lab/remote.git" off
+  ( cd "$r" && PATH="$_lhbin:$PATH" GIT_GUARD_DOWNSTREAM_PRE_PUSH="" git push -q origin HEAD:refs/heads/lhdir1 ) >"$log" 2>&1; rc=$?
+  if [ "$rc" -ne 0 ]; then t_ok "provider precedence: executable directory at pre-push.local fails instead of hitting lefthook cache (rc=$rc)"; else t_fail "provider precedence: executable directory at pre-push.local fails instead of hitting lefthook cache (rc=$rc)"; fi
+  if grep -q "$skip_re" "$log"; then t_fail "provider precedence: no cached-pass line when pre-push.local dir shadows lefthook"; else t_ok "provider precedence: no cached-pass line when pre-push.local dir shadows lefthook"; fi
+  t_ppc_runs_is "$r" 55 "provider precedence: lefthook did not run while shadowed by pre-push.local dir"
+  rmdir "$r/.git-guard/pre-push.local" "$r/.git-guard" 2>/dev/null || true
+  ( cd "$r" && PATH="$_lhbin:$PATH" GIT_GUARD_DOWNSTREAM_PRE_PUSH="" git push -q origin HEAD:refs/heads/lhdir1 ) >"$log" 2>&1; rc=$?
+  t_expect_rc 0 "$rc" "provider precedence: removing shadowing dir restores cached lefthook pass"
+  grep -q "$skip_re" "$log"; t_assert $? "provider precedence: restored lefthook prints cached-pass line"
+
   gg_rmrepo "$_subsrc"; gg_rmrepo "$r"; gg_rmrepo "$r.lab"
 }

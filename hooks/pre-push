@@ -451,11 +451,12 @@ git_guard_provider_id() {
     [ -f "$GIT_GUARD_DOWNSTREAM_PRE_PUSH" ] && [ -x "$GIT_GUARD_DOWNSTREAM_PRE_PUSH" ] || return 1
     _gg_pc_h="$(git_guard_hash_file "$GIT_GUARD_DOWNSTREAM_PRE_PUSH")" || return 1
     printf 'downstream %s %s' "$GIT_GUARD_DOWNSTREAM_PRE_PUSH" "$_gg_pc_h"
-  elif [ -n "$git_guard_repo_root" ] && [ -f "$git_guard_repo_root/.git-guard/pre-push.local" ] && [ -x "$git_guard_repo_root/.git-guard/pre-push.local" ]; then
+  elif [ -n "$git_guard_repo_root" ] && [ -x "$git_guard_repo_root/.git-guard/pre-push.local" ]; then
+    [ -f "$git_guard_repo_root/.git-guard/pre-push.local" ] || return 1
     _gg_pc_h="$(git_guard_hash_file "$git_guard_repo_root/.git-guard/pre-push.local")" || return 1
     printf 'local %s' "$_gg_pc_h"
-  elif _gg_pc_cfg="$(git_guard_lefthook_config "$git_guard_repo_root")" &&
-       [ -f "$git_guard_repo_root/$_gg_pc_cfg" ] && command -v lefthook >/dev/null 2>&1; then
+  elif _gg_pc_cfg="$(git_guard_lefthook_config "$git_guard_repo_root")"; then
+    [ -f "$git_guard_repo_root/$_gg_pc_cfg" ] && command -v lefthook >/dev/null 2>&1 || return 1
     _gg_pc_h="$(git_guard_hash_file "$git_guard_repo_root/$_gg_pc_cfg")" || return 1
     _gg_pc_ver="$(lefthook version 2>/dev/null | head -n1)" || return 1
     [ -n "$_gg_pc_ver" ] || return 1
