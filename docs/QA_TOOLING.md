@@ -320,6 +320,13 @@ rebuilt automatically when a source `.yml` is newer than the stamp
 `qa-rules/.built-from`, or when the stamp names a different source directory.
 First build costs ~15-30 s once; steady-state commits pay nothing for it.
 
+[`qa_astgrep_staged_ids`](../hooks/common/qa_gate.sh) reads source blobs from the
+index and scans them in one batch under their original relative paths. This
+keeps path-based rules and strict whole-file checks intact on partially staged
+files. A failed scan blocks with a diagnostic. The [panic-set regression
+tests](../tests/08-panic-set.t.sh) exercise both directions of a worktree/index
+disagreement.
+
 ### Classification (which rule blocks)
 - **BLOCK trio** (by ruleId): `avoid-static-mut`, `no-glob-reexport`,
   `unsafe-with-panic`. Precedent: the same three-rule loop in
@@ -491,9 +498,8 @@ astgrep_autofix=on
 > `avoid-println` rewrites `println!(…)` → `tracing::info!(…)` and re-stages it.
 > In a repo that does NOT depend on `tracing`, that silently produces a
 > NON-COMPILING commit. Only enable per-repo where the fixes are known-safe.
-> When on, auto-fixed files are re-staged ONLY if they were fully staged before
-> the fix (partially-staged files are warned, never auto-added — so an unstaged
-> hunk is never swallowed into the commit).
+> When enabled, the fixer works on fully staged files. Partially staged files
+> keep their working copy and index entry and still receive staged-content checks.
 
 ---
 

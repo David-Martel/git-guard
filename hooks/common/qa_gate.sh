@@ -388,7 +388,7 @@ qa_restage_safe() {
     qa_warn "auto-fixed '$f' but it was partially staged — re-stage manually (NOT auto-added to avoid swallowing unstaged edits)."
     return 0
   fi
-  git add -- "$f" 2>/dev/null && qa_info "re-staged auto-fixed file: $f"
+  git --literal-pathspecs add -- "$f" 2>/dev/null && qa_info "re-staged auto-fixed file: $f"
 }
 
 have() { command -v "$1" >/dev/null 2>&1; }
@@ -721,6 +721,77 @@ qa_check_nul() {
 # ast-grep's own `files:` globs handle per-language file targeting, so we pass
 # ALL staged source files and let the rules self-gate by language/path.
 # ----------------------------------------------------------------------------
+qa_astgrep_staged_ids() (
+  # Scan the index, including the caller's alternate GIT_INDEX_FILE. Copy raw
+  # blobs under their original paths so file globs still apply and neither
+  # checkout filters nor symlinks can substitute working-tree contents.
+  staged_dir="$(mktemp -d "${TMPDIR:-/tmp}/git-guard-astgrep.XXXXXX")" || exit 1
+  trap 'rm -rf -- "$staged_dir"' EXIT
+  config_dir="$(cd "$(dirname "$QA_SGCONFIG")" && pwd -P)" || exit 1
+  staged_scanner="$(command -v "$QA_SG")" || exit 1
+  case "$staged_scanner" in
+    /*|[a-zA-Z]:/*) : ;;
+    */*) staged_scanner="$PWD/$staged_scanner" ;;
+  esac
+  for staged_path do
+    case "$staged_path" in
+      */*)
+        staged_parent="$staged_dir/${staged_path%/*}"
+        [ -d "$staged_parent" ] || mkdir -p -- "$staged_parent" || exit 1 ;;
+    esac
+    git cat-file blob ":$staged_path" > "$staged_dir/$staged_path" || exit 1
+  done
+
+  staged_findings="$(
+    cd "$staged_dir" || exit 2
+    "$staged_scanner" scan -c "$config_dir/${QA_SGCONFIG##*/}" --json=compact -- "$@"
+  )"
+  scan_status=$?
+  case "$scan_status" in 0|1) : ;; *) exit 1 ;; esac
+  case "$staged_findings" in
+    '[]') [ "$scan_status" -eq 0 ] ;;
+    '['*']')
+      staged_ids="$(printf '%s\n' "$staged_findings" | qa_sg_rule_ids)"
+      [ -n "$staged_ids" ] || exit 1
+      printf '%s\n' "$staged_ids" ;;
+    *) exit 1 ;;
+  esac
+)
+
+qa_astgrep_autofix() {
+  # Do not rewrite files with local work. Query each literal path so Git's
+  # quoting and pathspec expansion cannot misclassify unusual filenames.
+  ag_fix_files="$(
+    for ag_path do
+      # H is an ordinary indexed path. Skip entries hidden from git diff by
+      # assume-unchanged (lowercase) or skip-worktree (S).
+      ag_status="$(git --literal-pathspecs ls-files -v -- "$ag_path")"
+      if [ -f "$ag_path" ] && [ ! -L "$ag_path" ] &&
+        [ "${ag_status%% *}" = H ] &&
+        git --literal-pathspecs diff --quiet --no-ext-diff -- "$ag_path"; then
+        printf '%s\n' "$ag_path"
+      else
+        qa_warn "skipping ast-grep autofix for '$ag_path': worktree is not a clean regular index entry."
+      fi
+    done
+  )"
+  [ -n "$ag_fix_files" ] || return 0
+  # shellcheck disable=SC2086  # split only at newlines, as in qa_astgrep_run
+  qa_ifs_lines; set -- $ag_fix_files; qa_ifs_restore
+
+  ag_pre="$($QA_SG scan -c "$QA_SGCONFIG" --json=compact -- "$@" 2>/dev/null | qa_sg_rule_ids)"
+  [ -n "$ag_pre" ] || return 0
+  # Capture the partial set before rewrites make fixed files appear unstaged.
+  QA_ORIG_PARTIAL="$(qa_partial_files)"; QA_ORIG_PARTIAL_DONE=1
+  qa_dbg "autofix pass (-U)"
+  "$QA_SG" scan -c "$QA_SGCONFIG" -U -- "$@" >/dev/null 2>&1 || true
+  for ag_path do
+    if ! git --literal-pathspecs diff --quiet --no-ext-diff -- "$ag_path"; then
+      qa_restage_safe "$ag_path"
+    fi
+  done
+}
+
 qa_astgrep_run() {
   master="$(qa_cfg astgrep warn)"
   [ "$master" = "off" ] && { qa_dbg "astgrep off"; return 0; }
@@ -740,25 +811,14 @@ qa_astgrep_run() {
   # 1. Auto-fix pass (OPT-IN). Default OFF: a fix: like println!->tracing::info!
   #    would silently create a NON-COMPILING commit in repos without `tracing`.
   if [ "$(qa_cfg astgrep_autofix off)" = "on" ]; then
-    pre="$($QA_SG scan -c "$QA_SGCONFIG" --json=compact "$@" 2>/dev/null | qa_sg_rule_ids)"
-    if [ -n "$pre" ]; then
-      # Snapshot the partial set NOW, BEFORE -U rewrites anything (the lazy
-      # snapshot would otherwise fire after the rewrite and mis-flag every fixed
-      # file as partial).
-      QA_ORIG_PARTIAL="$(qa_partial_files)"; QA_ORIG_PARTIAL_DONE=1
-      qa_dbg "autofix pass (-U)"
-      "$QA_SG" scan -c "$QA_SGCONFIG" -U "$@" >/dev/null 2>&1 || true
-      for f in "$@"; do
-        # only restage files ast-grep actually changed (now showing unstaged)
-        if git diff --name-only -- "$f" 2>/dev/null | grep -qxF -- "$f"; then
-          qa_restage_safe "$f"
-        fi
-      done
-    fi
+    qa_astgrep_autofix "$@"
   fi
 
-  # 2. Detection pass: one scan, classify by ruleId.
-  ids="$($QA_SG scan -c "$QA_SGCONFIG" --json=compact "$@" 2>/dev/null | qa_sg_rule_ids)"
+  # 2. Detection pass: scan the resulting index, then classify by ruleId.
+  if ! ids="$(qa_astgrep_staged_ids "$@")"; then
+    qa_block "ast-grep could not scan the staged source files."
+    return 0
+  fi
   [ -n "$ids" ] || return 0
   for rid in $ids; do
     case " $rid " in
