@@ -196,29 +196,29 @@ FP_PY_MODE="$fp_py_mode" FP_VIGIL_MODE="$fp_vigil_mode" FP_WF_CHANGED="$fp_tmp/w
     if (py_mode != "off" && !is_vendored(cur) && is_py_config(cur)) {
       if (substr(trimmed, 1, 1) != "#") {
         if (cur ~ /(^|\/)\.python-version$/) {
-          if (trimmed ~ /^3\.(8|9|10|11|12)(\.[0-9]+)?$/) {
+          if (trimmed ~ /^(2\.[0-9]+|3\.([0-9]|1[0-2]))(\.[0-9]+)?$/) {
             emit(py_mode, "policy.python_min_version", cur, cur_line,
                  "pins Python <=3.12 (" trimmed "); fleet minimum is 3.14 (add `# SAFETY: <reason>` for explicit ROS/sealed lanes)")
           }
         } else if (cur ~ /(^|\/)setup\.cfg$/) {
           cfg_line = text
           sub(/[[:space:]]+#.*$/, "", cfg_line)
-          if (cfg_line ~ /^[[:space:]]*python_requires[[:space:]]*=[[:space:]]*["\047]?[^#]*(>=|==|~=|<=|>)[[:space:]]*3\.(8|9|10|11|12)([^0-9]|$)/) {
+          if (cfg_line ~ /^[[:space:]]*python_requires[[:space:]]*=[[:space:]]*["\047]?[^#]*(>=|==|~=|<=|>)[[:space:]]*(2\.[0-9]+|3\.([0-9]|1[0-2]))([^0-9]|$)/) {
             emit(py_mode, "policy.python_min_version", cur, cur_line,
                  "declares Python <=3.12 floor in setup.cfg; fleet minimum is >=3.14 (add `# SAFETY: <reason>` for explicit ROS/sealed lanes)")
           }
         } else {
-          if (text ~ /(requires[-_]python|python_requires)[[:space:]]*=[[:space:]]*["\047][^"\047]*(>=|==|~=|<=|>)[[:space:]]*3\.(8|9|10|11|12)([^0-9]|$)/) {
+          if (text ~ /(requires[-_]python|python_requires)[[:space:]]*=[[:space:]]*["\047][^"\047]*(>=|==|~=|<=|>)[[:space:]]*(2\.[0-9]+|3\.([0-9]|1[0-2]))([^0-9]|$)/) {
             emit(py_mode, "policy.python_min_version", cur, cur_line,
                  "declares Python <=3.12 floor; fleet minimum is >=3.14 (add `# SAFETY: <reason>` for explicit ROS/sealed lanes)")
-          } else if (text ~ /target-version[[:space:]]*=[[:space:]]*["\047]py3(8|9|10|11|12)["\047]/) {
+          } else if (text ~ /target-version[[:space:]]*=[[:space:]]*["\047]py(2[0-9]?|3([0-9]|1[0-2]))["\047]/) {
             emit(py_mode, "policy.python_min_version", cur, cur_line,
                  "sets Ruff target-version <=py312; fleet minimum is py314 (add `# SAFETY: <reason>` for explicit compatibility lanes)")
-          } else if (text ~ /python_version[[:space:]]*=[[:space:]]*["\047]?3\.(8|9|10|11|12)([^0-9]|$)/) {
+          } else if (text ~ /python_version[[:space:]]*=[[:space:]]*["\047]?(2\.[0-9]+|3\.([0-9]|1[0-2]))([^0-9]|$)/) {
             emit(py_mode, "policy.python_min_version", cur, cur_line,
                  "sets type-checker python_version <=3.12; fleet minimum is 3.14 (add `# SAFETY: <reason>` for explicit lanes)")
           } else if (is_workflow_yaml(cur) &&
-                     text ~ /(python[-_]version|PYTHON_VERSION)[[:space:]]*:[[:space:]]*(\[[^]]*)?["\047]?3\.(8|9|10|11|12)([^0-9]|$)/) {
+                     text ~ /(python[-_]version|PYTHON_VERSION)[[:space:]]*:[[:space:]]*(\[[^]]*)?["\047]?(2\.[0-9]+|3\.([0-9]|1[0-2]))([^0-9]|$)/) {
             emit(py_mode, "policy.python_min_version", cur, cur_line,
                  "workflow pins Python <=3.12; fleet minimum is 3.14 (add `# SAFETY: <reason>` for explicit ROS/sealed lanes)")
           }
@@ -298,7 +298,7 @@ if [ "$fp_py_mode" != "off" ] && [ -s "$fp_tmp/wf_changed" ]; then
             if (ind < key_ind || (ind == key_ind && trimmed !~ /^-[[:space:]]/)) {
               in_pyver = 0
             }
-          } else {
+          } else if (block_kind == "scalar") {
             if (ind <= key_ind) {
               in_pyver = 0
             }
@@ -306,16 +306,37 @@ if [ "$fp_py_mode" != "off" ] && [ -s "$fp_tmp/wf_changed" ]; then
         }
 
         if (in_pyver) {
-          if ((FNR in changed) && !has_exemption(raw)) {
-            val = trimmed
-            sub(/[[:space:]]+#.*$/, "", val)
+          val = trimmed
+          sub(/[[:space:]]+#.*$/, "", val)
+          if (block_kind == "flow") {
+            close_pos = index(val, "]")
+            if (close_pos > 0) {
+              seg = substr(val, 1, close_pos - 1)
+              in_pyver = 0
+            } else {
+              seg = val
+            }
+            if ((FNR in changed) && !has_exemption(raw)) {
+              n_items = split(seg, flow_items, ",")
+              for (fi = 1; fi <= n_items; fi++) {
+                item = flow_items[fi]
+                sub(/^[[:space:]]+/, "", item)
+                sub(/[[:space:]]+$/, "", item)
+                if (item ~ /^["\047]?(2\.[0-9]+|3\.([0-9]|1[0-2]))(\.[0-9]+)?["\047]?$/) {
+                  printf "%s\t%s\t%s\t%d\t%s\n", py_mode, "policy.python_min_version", wf_file, FNR,
+                         "workflow multiline python-version array pins Python <=3.12; fleet minimum is 3.14 (add `# SAFETY: <reason>` for explicit ROS/sealed lanes)"
+                  break
+                }
+              }
+            }
+          } else if ((FNR in changed) && !has_exemption(raw)) {
             if (block_kind == "list") {
-              if (val ~ /^-[[:space:]]+["\047]?3\.(8|9|10|11|12)(\.[0-9]+)?["\047]?$/) {
+              if (val ~ /^-[[:space:]]+["\047]?(2\.[0-9]+|3\.([0-9]|1[0-2]))(\.[0-9]+)?["\047]?$/) {
                 printf "%s\t%s\t%s\t%d\t%s\n", py_mode, "policy.python_min_version", wf_file, FNR,
                        "workflow multiline python-version list pins Python <=3.12; fleet minimum is 3.14 (add `# SAFETY: <reason>` for explicit ROS/sealed lanes)"
               }
             } else {
-              if (val ~ /^["\047]?3\.(8|9|10|11|12)(\.[0-9]+)?["\047]?$/) {
+              if (val ~ /^["\047]?(2\.[0-9]+|3\.([0-9]|1[0-2]))(\.[0-9]+)?["\047]?$/) {
                 printf "%s\t%s\t%s\t%d\t%s\n", py_mode, "policy.python_min_version", wf_file, FNR,
                        "workflow multiline python-version block pins Python <=3.12; fleet minimum is 3.14 (add `# SAFETY: <reason>` for explicit ROS/sealed lanes)"
               }
@@ -324,7 +345,16 @@ if [ "$fp_py_mode" != "off" ] && [ -s "$fp_tmp/wf_changed" ]; then
           next
         }
 
-        if (raw ~ /^[[:space:]]*(-[[:space:]]+)?(python[-_]version|PYTHON_VERSION)[[:space:]]*:[[:space:]]*[>|][-+]?[0-9]?[[:space:]]*(#.*)?$/) {
+        if (raw ~ /^[[:space:]]*(-[[:space:]]+)?(python[-_]version|PYTHON_VERSION)[[:space:]]*:[[:space:]]*\[/) {
+          after = raw
+          sub(/^[^[]*\[/, "", after)
+          sub(/[[:space:]]+#.*$/, "", after)
+          if (index(after, "]") == 0 && !has_exemption(raw)) {
+            in_pyver = 1
+            block_kind = "flow"
+            key_ind = (match(raw, /^[[:space:]]*-[[:space:]]+/) ? RLENGTH : ind)
+          }
+        } else if (raw ~ /^[[:space:]]*(-[[:space:]]+)?(python[-_]version|PYTHON_VERSION)[[:space:]]*:[[:space:]]*[>|][-+]?[0-9]?[[:space:]]*(#.*)?$/) {
           if (!has_exemption(raw)) {
             in_pyver = 1
             block_kind = "scalar"

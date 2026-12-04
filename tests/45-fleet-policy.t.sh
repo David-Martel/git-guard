@@ -25,6 +25,11 @@ t_case_fleet_policy() {
   printf '%s\n' "$_out" | grep -q 'policy\.python_min_version'
   t_assert $? "diagnostic names policy.python_min_version"
 
+  printf '[project]\nname = "demo"\nrequires-python = ">=3.7"\n' > "$r/pyproject.toml"
+  ( cd "$r" && git add pyproject.toml ) >/dev/null 2>&1
+  ( cd "$r" && sh "$GG_ROOT/hooks/common/qa_gate.sh" ) >/dev/null 2>&1
+  t_expect_rc 1 "$?" "requires-python >=3.7 blocks by default"
+
   printf '[project]\nname = "demo"\nrequires-python = ">=3.14"\n' > "$r/pyproject.toml"
   ( cd "$r" && git add pyproject.toml ) >/dev/null 2>&1
   ( cd "$r" && sh "$GG_ROOT/hooks/common/qa_gate.sh" ) >/dev/null 2>&1
@@ -90,6 +95,16 @@ t_case_fleet_policy() {
   ( cd "$r" && git add .github/workflows/matrix.yml ) >/dev/null 2>&1
   ( cd "$r" && sh "$GG_ROOT/hooks/common/qa_gate.sh" ) >/dev/null 2>&1
   t_expect_rc 1 "$?" "multiline workflow python-version block scalar with 3.12 blocks"
+
+  printf 'name: flow\non: [push]\njobs:\n  test:\n    runs-on: ubuntu-latest\n    strategy:\n      matrix:\n        python-version: [\n          "3.14",\n          "3.12"\n        ]\n    steps:\n      - run: echo ok\n' > "$r/.github/workflows/matrix.yml"
+  ( cd "$r" && git add .github/workflows/matrix.yml ) >/dev/null 2>&1
+  ( cd "$r" && sh "$GG_ROOT/hooks/common/qa_gate.sh" ) >/dev/null 2>&1
+  t_expect_rc 1 "$?" "multiline workflow python-version flow array with 3.12 blocks"
+
+  printf 'name: flow\non: [push]\njobs:\n  test:\n    runs-on: ubuntu-latest\n    strategy:\n      matrix:\n        python-version: [\n          "3.14",\n          "3.15"\n        ]\n    steps:\n      - run: echo ok\n' > "$r/.github/workflows/matrix.yml"
+  ( cd "$r" && git add .github/workflows/matrix.yml ) >/dev/null 2>&1
+  ( cd "$r" && sh "$GG_ROOT/hooks/common/qa_gate.sh" ) >/dev/null 2>&1
+  t_expect_rc 0 "$?" "multiline workflow python-version flow array with 3.14/3.15 passes"
 
   printf 'name: matrix\non: [push]\njobs:\n  test:\n    runs-on: ubuntu-latest\n    strategy:\n      matrix:\n        python-version:\n          - "3.14"\n          - "3.15"\n    steps:\n      - run: echo ok\n' > "$r/.github/workflows/matrix.yml"
   ( cd "$r" && git add .github/workflows/matrix.yml ) >/dev/null 2>&1
