@@ -159,7 +159,16 @@ t_case_fleet_policy() {
   printf '%s\n' "$_out" | grep -q 'qa-gate WARN:'
   t_assert $? "warn mode prints non-blocking warning"
 
-  # 8. C/C++ clang-format gate (warns by default, blocks under cpp.clang_format=block)
+  # 7b. Typechange (T): replacing a tracked symlink with a regular file is checked
+  r4b="$(gg_mktemp_repo)"
+  _sym_oid="$(cd "$r4b" && printf 'other.toml' | git hash-object -w --stdin)"
+  ( cd "$r4b" && git update-index --add --cacheinfo 120000 "$_sym_oid" pyproject.toml && git commit -m "seed symlink" ) >/dev/null 2>&1
+  printf '[project]\nname = "demo"\nrequires-python = ">=3.12"\n' > "$r4b/pyproject.toml"
+  ( cd "$r4b" && git add pyproject.toml ) >/dev/null 2>&1
+  ( cd "$r4b" && sh "$GG_ROOT/hooks/common/qa_gate.sh" ) >/dev/null 2>&1
+  t_expect_rc 1 "$?" "typechange symlink->regular file with Python <=3.12 blocks"
+
+  # 8. C/C++ clang-format gate (warns by default, blocks under cpp.clang_format=block; checks staged index content)
   if have clang-format; then
     r5="$(gg_mktemp_repo)"
     printf 'cpp.clang_format=block\n' > "$r5/.qa-gate.conf"
@@ -168,10 +177,19 @@ t_case_fleet_policy() {
     ( cd "$r5" && sh "$GG_ROOT/hooks/common/qa_gate.sh" ) >/dev/null 2>&1
     t_expect_rc 1 "$?" "cpp.clang_format=block rejects unformatted C file"
 
+    # Unstaged formatting fix must NOT mask unformatted staged content
     clang-format -i "$r5/main.c"
+    ( cd "$r5" && sh "$GG_ROOT/hooks/common/qa_gate.sh" ) >/dev/null 2>&1
+    t_expect_rc 1 "$?" "cpp.clang_format=block still rejects unformatted staged C even when worktree is formatted"
+
     ( cd "$r5" && git add main.c ) >/dev/null 2>&1
     ( cd "$r5" && sh "$GG_ROOT/hooks/common/qa_gate.sh" ) >/dev/null 2>&1
     t_expect_rc 0 "$?" "cpp.clang_format=block accepts formatted C file"
+
+    # Unstaged unformatted edits must NOT fail a cleanly formatted staged C file
+    printf 'int   main(  void ){return   1;}\n' > "$r5/main.c"
+    ( cd "$r5" && sh "$GG_ROOT/hooks/common/qa_gate.sh" ) >/dev/null 2>&1
+    t_expect_rc 0 "$?" "cpp.clang_format=block accepts formatted staged C despite unformatted worktree edits"
   else
     t_skip "clang-format absent; skipped C/C++ formatting assertion"
   fi

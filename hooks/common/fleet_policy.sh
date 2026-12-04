@@ -72,7 +72,7 @@ trap 'rm -rf "$fp_tmp"; exit 130' INT
 trap 'rm -rf "$fp_tmp"; exit 143' TERM
 
 if ! git -c core.quotePath=false -c diff.interHunkContext=0 diff --cached -U0 \
-     --no-color --no-ext-diff --no-textconv --diff-filter=ACMR \
+     --no-color --no-ext-diff --no-textconv --diff-filter=ACMRT \
      --src-prefix=a/ --dst-prefix=b/ > "$fp_tmp/diff" 2> "$fp_tmp/diff.err"; then
   printf 'fleet_policy.sh: git diff --cached failed: %s\n' "$(head -n 3 "$fp_tmp/diff.err" | tr '\n' ' ')" >&2
   exit 2
@@ -152,13 +152,15 @@ FP_PY_MODE="$fp_py_mode" FP_VIGIL_MODE="$fp_vigil_mode" FP_WF_CHANGED="$fp_tmp/w
 
   { sub(/\r$/, "") }
 
-  /^diff --git / { cur = ""; hdr = 1; lineno = 0; next }
+  /^diff --git / { cur = ""; hdr = 1; is_sym = 0; lineno = 0; next }
+
+  hdr && /^new file mode 120000$/ { is_sym = 1; next }
 
   hdr && /^\+\+\+ / {
     t = substr($0, 5)
     sub(/\t$/, "", t)
     t = unq(t)
-    if (t == "/dev/null") { cur = ""; next }
+    if (is_sym || t == "/dev/null") { cur = ""; next }
     cur = (substr(t, 1, 2) == "b/") ? substr(t, 3) : t
     next
   }

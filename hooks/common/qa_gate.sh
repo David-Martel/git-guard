@@ -1109,7 +1109,7 @@ qa_check_shell() {
 }
 
 # ----------------------------------------------------------------------------
-# CHECK: C/C++ (clang-format --dry-run --Werror if available -> warn)
+# CHECK: C/C++ (clang-format --dry-run --Werror on staged index content -> warn)
 # ----------------------------------------------------------------------------
 qa_check_cpp() {
   files="$(qa_staged_match '\.(c|h|cc|cpp|cxx|hh|hpp|hxx)$')"
@@ -1117,18 +1117,35 @@ qa_check_cpp() {
   mode="$(qa_cfg cpp.clang_format warn)"
   [ "$mode" = "off" ] && return 0
   have clang-format || { qa_dbg "clang-format absent"; return 0; }
+  _cpp_tmp="$(mktemp "${TMPDIR:-/tmp}/qa-cpp.XXXXXX")" || {
+    qa_block "clang-format gate: cannot create temp file."
+    return 0
+  }
   _bad=""
+  _read_err=""
   qa_ifs_lines
   for f in $files; do
     case "$f" in
       vendor/*|*/vendor/*|_vendor/*|*/_vendor/*|third_party/*|*/third_party/*|external*/*|*/external*/*) continue ;;
     esac
-    [ -f "$REPO_ROOT/$f" ] || continue
-    if ! clang-format --dry-run --Werror "$REPO_ROOT/$f" >/dev/null 2>&1; then
+    _mode="$(git -C "$REPO_ROOT" ls-files --stage -- "$f" 2>/dev/null | awk 'NR==1 { print $1 }')"
+    case "$_mode" in
+      100644|100755) ;;
+      *) continue ;;
+    esac
+    if ! git -C "$REPO_ROOT" show ":$f" > "$_cpp_tmp" 2>/dev/null; then
+      _read_err="${_read_err}${_read_err:+ }$f"
+      continue
+    fi
+    if ! ( cd "$REPO_ROOT" && clang-format --dry-run --Werror --assume-filename="$f" ) < "$_cpp_tmp" >/dev/null 2>&1; then
       _bad="${_bad}${_bad:+ }$f"
     fi
   done
   qa_ifs_restore
+  rm -f "$_cpp_tmp"
+  if [ -n "$_read_err" ]; then
+    qa_block "clang-format gate: failed to read staged content for: $_read_err."
+  fi
   if [ -n "$_bad" ]; then
     if [ "$mode" = "block" ]; then
       qa_block "clang-format differences: $_bad."
