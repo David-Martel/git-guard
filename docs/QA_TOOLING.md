@@ -79,13 +79,25 @@ The [pre-push hook](../hooks/pre-push) reads up to 501 commits in the
 destination-relative range. Through 500 commits it uses that list directly.
 For a larger range it counts all new commits for the diagnostic and scans
 the same newest 500. A failed traversal blocks the push before scanning.
+The range excludes the tracking refs of each remote whose fetch URL names the
+destination URL. That holds for a push by name, by URL, or through a `pushurl`
+that is the same repository under another scheme or spelling. A new ref pushed
+to a destination no remote fetches prints why its history is scanned and how
+many commits that is ([FLEET_ROLLOUT.md §5](FLEET_ROLLOUT.md#5-what-pre-push-re-checks)).
 
 The [range controls](../tests/40-prepush-content-and-bare.t.sh) exercise
 empty, below-cap, exact-cap, and larger ranges and failures in either
 traversal. Independent review is pending. The control file SHA-256 is
 `43b3abe48ba0aed0a59675b84ab377b9c11e2cb86a03d570de97a2af2223b0b3`.
+The [destination controls](../tests/45-prepush-scan-scope.t.sh) run the hook
+with a recording scanner. They check that a push by URL and a pushurl twin scan
+only the new commit, that look-alike URLs scan the whole history, and that the
+unknown-destination warning appears. Real pushes check that a secret in a new
+commit is still refused on each route. Independent review is pending. The
+control file SHA-256 is
+`e3d70f8599bd102196a36f05ccde116d81bdef36502b3c3c511a708526bbec9c`.
 The hook SHA-256 is
-`0909082baac65a63d75b45019e4144eaaf4cae6a2a87b7a205235535776758c5`.
+`d9293e7e0aba10e49f769f894594b07bdd3f9afc8b4212548ef21e1a2adb5808`.
 
 ### Bypass / escape hatches (documented, not accidental)
 - `LEFTHOOK=0 git commit …` — short-circuits the stub BEFORE the git-guard block

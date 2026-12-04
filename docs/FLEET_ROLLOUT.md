@@ -129,14 +129,21 @@ host, written by plumbing, made in a web editor, or rebased onto unscanned
 history reaches the remote through a covered host without that scan. So
 pre-push also scans every commit the push publishes: commits reachable from the
 pushed refs but not from what the destination is known to hold: the old values
-it reported for the pushed refs and, when the push names a configured remote
-whose push URL is its fetch URL, that remote's tracking refs
-(`--remotes=<name>`). With a separate `pushurl` or a `pushInsteadOf` rewrite
-the tracking refs describe another repository, so they are not used. Another remote's history is
+it reported for the pushed refs and the tracking refs (`--remotes=<name>`) of
+every configured remote whose fetch URL names the destination. The destination
+is the URL git pushes to, with `pushurl` and `pushInsteadOf` applied. It names a
+remote's repository when the two URLs are equal, or when they differ only in
+scheme (https, http, ssh, git or scp-like `user@host:path`), userinfo, host
+case, a trailing `.git` or trailing slashes. So a push by URL to a configured
+remote, and an ssh `pushurl` beside an https fetch URL, are bounded by that
+remote's tracking refs. A port, a home-relative path, another owner or a
+look-alike host never match, and a local path matches only its own spelling.
+A `pushurl` to another repository matches nothing. Another remote's history is
 never excluded, so a commit fetched from one remote and pushed by URL to an
-empty destination is scanned. A new branch pushed by URL therefore scans its
-history; the scan covers at most the newest 500 commits and says so when there
-are more. A hit blocks the
+empty destination is scanned. A new branch pushed to a destination that no
+remote fetches therefore scans its history. The hook says so, naming the
+destination and the commit count. The scan covers at most the newest 500
+commits and says so when there are more. A hit blocks the
 push and names the commit, file and line. If the line is genuinely not a
 secret, tag it `# pragma: allowlist secret` in a new commit that rewrites it.
 
