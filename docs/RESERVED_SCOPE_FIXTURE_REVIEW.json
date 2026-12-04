@@ -1,0 +1,34 @@
+{
+  "schema_version": 1,
+  "source_commit": "7ea94b79f4d952ba6223825a3f492f1a295ed6bc plus the exact reviewed test blob",
+  "hash_normalization": "UTF-8 with CRLF normalized to LF. The selector runs from the declaration through the closing brace without the terminal newline.",
+  "source_blob": "cacf4d3451373d88a37d268fd5e4e40e9b1596d4",
+  "source_hashes": {
+    "tests/26-reserved-path-nested-scope.t.sh": "0d3c65d4925d4f113391074ac8c25b4e15b791b99befb074d6fcaaf1c0671301",
+    "hooks/common/nul-cleanup.sh": "994155af0730895105e84e8de090c9933f8a10f013a542175eb05252e41a6d12",
+    "tests/run.sh": "dd7b455e7ef4a0e9a53b31615d694e432ab3c12cc7dab772269016ea0599574b"
+  },
+  "author_evidence": {
+    "command": "sh tests/run.sh reserved_path_nested_scope",
+    "triggering_ci_job": "https://github.com/David-Martel/git-guard/actions/runs/47376018685/job/145191196708",
+    "triggering_ci_observation": "Seed 7 produced zero reported scopes and seven candidates. The logs differed only by the forced per-directory scan's expected fallback notice.",
+    "local_red_green_setup": "In isolated Linux fixture exports, put an awk shim first on PATH. Only for the -v seed=7 generator call, emit seven ordinary directories each containing a nul file and no nested scope. Forward every other invocation to /usr/bin/awk.",
+    "local_red": "21 passed, 1 failed, 0 skipped. Seed 7 had zero scopes and seven candidates.",
+    "local_green": "22 passed, 0 failed, 0 skipped. Seed 7 had one scope and eight candidates. Exact scope and candidate checks passed.",
+    "linux_gnu_awk": "22 passed, 0 failed, 0 skipped on Ubuntu WSL with GNU Awk 5.3.2. Both unmodified randomized seeds ran.",
+    "linux_mawk": "22 passed, 0 failed, 0 skipped on Ubuntu WSL with mawk. Both unmodified randomized seeds ran.",
+    "static_checks": "ShellCheck warning-or-higher, dash syntax, and git diff whitespace checks passed."
+  },
+  "rows": [
+    {
+      "selector": "t_case_reserved_path_nested_scope",
+      "selector_sha256": "6cb3b51a201dd121b3fd86855c92ac85380cb58ec49c981560e360b7c1e644e8",
+      "reviewer": "codex-p1gen9-fleet-integration",
+      "reviewer_type": "independent-agent",
+      "reviewed_utc": "2026-12-04",
+      "disposition": "keep",
+      "scope": "Independent source review of the exact test blob, including required construction and explicit observed scope, positive candidate, and excluded contained candidate. Existing scan equivalence, fallback discrimination, and positive counts still apply.",
+      "review_rationale": "The guaranteed controls keep each seed useful even when random generation yields no reported scopes. Scan disagreement, failure to select the listed scan, and loss or dispatch of a known candidate still fail. Production scanning behavior is unchanged."
+    }
+  ]
+}
