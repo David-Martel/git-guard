@@ -197,49 +197,140 @@ fi
 # editor or rebased onto unscanned history reaches the remote through this host
 # without ever meeting that scan. So scan every commit this push publishes: new
 # commits reachable from the pushed refs and not from what the DESTINATION is
-# known to hold: the old values it reported for the pushed refs and, for a
-# named remote, that remote's tracking refs. Another remote's history says
-# nothing about the destination, so it is never excluded (a commit fetched
-# from one remote and pushed by URL to an empty one is scanned). Newest 500 at
-# most, and the hook says so.
+# known to hold: the old values it reported for the pushed refs and the
+# tracking refs of every configured remote whose fetch URL names the
+# destination. Another remote's history says nothing about the destination,
+# so it is never excluded (a commit fetched from one remote and pushed by URL
+# to an empty one is scanned). Newest 500 at most, and the hook says so.
 
-# git rev-list ARGS, plus the named destination's tracking refs as exclusions.
-git_guard_new_commits() {
-  if [ -n "$_gg_remote_name" ]; then
-    git rev-list "$@" "--remotes=$_gg_remote_name"
-  else
-    git rev-list "$@"
+# git_guard_url_key URL — print the key under which URL is compared with a
+# remote's fetch URL, or nothing when URL has no form this hook normalises
+# (then only the exact string matches). Two network URLs get one key when they
+# differ only in scheme (https, http, ssh, git, scp-like user@host:path),
+# userinfo, host case, a trailing ".git" or trailing slashes: the forms one
+# hosted repository is fetched and pushed under. A port stays in the key, a
+# home-relative path (~ or scp-like /abs) gets none, and a local path keeps
+# its exact spelling apart from trailing slashes (repo and repo.git are two
+# directories). A wrong key would skip scanning commits the destination does
+# not hold; a missed match only scans more. So every doubtful form misses.
+git_guard_url_key() {
+  _gk_url="$1"
+  # An HTTP client ends the authority at ? or # (and some at \), so the host
+  # after the last @ would not be the host it connects to: no key.
+  case "$_gk_url" in
+    '' | *[[:space:]]* | *::* | *[?#]* | *\\*) return 0 ;;
+  esac
+  case "$_gk_url" in
+    *://*)
+      _gk_scheme="$(printf '%s' "${_gk_url%%://*}" | tr '[:upper:]' '[:lower:]')"
+      _gk_rest="${_gk_url#*://}"
+      case "$_gk_scheme" in
+        file) _gk_kind=local; _gk_path="$_gk_rest" ;;
+        https | http | ssh | git | git+ssh | ssh+git)
+          _gk_kind=net
+          _gk_auth="${_gk_rest%%/*}"
+          [ "$_gk_auth" != "$_gk_rest" ] || return 0
+          _gk_path="/${_gk_rest#*/}"
+          case "$_gk_path" in /~*) return 0 ;; esac ;;
+        *) return 0 ;;
+      esac ;;
+    [A-Za-z]:*) _gk_kind=local; _gk_path="$_gk_url" ;;   # a DOS drive path
+    [!/]*:*)
+      _gk_auth="${_gk_url%%:*}"
+      case "$_gk_auth" in
+        */*) _gk_kind=local; _gk_path="$_gk_url" ;;      # ./a:b is a path
+        *)
+          _gk_kind=net
+          _gk_path="${_gk_url#*:}"
+          case "$_gk_path" in /* | ~* | '') return 0 ;; esac
+          _gk_path="/$_gk_path" ;;
+      esac ;;
+    *) _gk_kind=local; _gk_path="$_gk_url" ;;
+  esac
+  while :; do
+    case "$_gk_path" in ?*/) _gk_path="${_gk_path%/}" ;; *) break ;; esac
+  done
+  if [ "$_gk_kind" = local ]; then
+    [ -n "$_gk_path" ] || return 0
+    printf 'local %s\n' "$_gk_path"
+    return 0
   fi
+  # The host follows the LAST @: https://github.com@evil.example/ is evil.example.
+  _gk_host="$(printf '%s' "${_gk_auth##*@}" | tr '[:upper:]' '[:lower:]')"
+  _gk_path="${_gk_path%.git}"
+  while :; do
+    case "$_gk_path" in ?*/) _gk_path="${_gk_path%/}" ;; *) break ;; esac
+  done
+  case "$_gk_host" in '' | *[/@]*) return 0 ;; esac
+  case "$_gk_path" in '' | / | //*) return 0 ;; esac
+  printf 'net %s%s\n' "$_gk_host" "$_gk_path"
+}
+
+# git_guard_destination_remotes URL — print each configured remote with one
+# fetch URL that names URL, the destination git passes as the hook's $2 (with
+# pushurl and pushInsteadOf already applied). Its tracking refs record what
+# that repository held at the last fetch, so they bound what the push adds.
+git_guard_destination_remotes() {
+  [ -n "${1:-}" ] || return 0
+  _gd_key="$(git_guard_url_key "$1")"
+  git remote 2>/dev/null | while IFS= read -r _gd_name; do
+    [ -n "$_gd_name" ] || continue
+    _gd_fetch="$(git remote get-url --all -- "$_gd_name" 2>/dev/null)" || continue
+    [ -n "$_gd_fetch" ] && [ "$(printf '%s\n' "$_gd_fetch" | wc -l)" -eq 1 ] || continue
+    if [ "$_gd_fetch" = "$1" ] ||
+       { [ -n "$_gd_key" ] && [ "$(git_guard_url_key "$_gd_fetch")" = "$_gd_key" ]; }; then
+      printf '%s\n' "$_gd_name"
+    fi
+  done
+}
+
+# git rev-list ARGS, plus the destination's tracking refs as exclusions.
+git_guard_new_commits() {
+  # shellcheck disable=SC2086  # one --remotes=<name> word per matched remote
+  git rev-list "$@" $_gg_remote_args
 }
 git_guard_scan_cap=500
 git_guard_scan_pushed() {
-  _gg_tips=""; _gg_known=""
+  _gg_tips=""; _gg_known=""; _gg_unknown_old=0; _gg_total=""
   while read -r _gg_lref _gg_lsha _gg_rref _gg_rsha _gg_more; do
     [ -n "${_gg_lsha:-}" ] || continue
     case "$_gg_lsha" in *[!0]*) : ;; *) continue ;; esac   # deletion
     # A tag of a tree or blob publishes no commits.
     _gg_tip="$(git rev-parse --verify --quiet "${_gg_lsha}^{commit}" 2>/dev/null)" || continue
     _gg_tips="$_gg_tips $_gg_tip"
+    _gg_old=""
     case "${_gg_rsha:-}" in
-      *[!0]*)
-        if _gg_old="$(git rev-parse --verify --quiet "${_gg_rsha}^{commit}" 2>/dev/null)"; then
-          _gg_known="$_gg_known $_gg_old"
-        fi ;;
+      *[!0]*) _gg_old="$(git rev-parse --verify --quiet "${_gg_rsha}^{commit}" 2>/dev/null)" || _gg_old="" ;;
     esac
+    if [ -n "$_gg_old" ]; then
+      _gg_known="$_gg_known $_gg_old"
+    else
+      _gg_unknown_old=1   # a new ref, or an old value this clone does not have
+    fi
   done < "$git_guard_stdin"
   [ -n "$_gg_tips" ] || return 0
-  # A push to a URL names no remote: only the reported old values count then.
-  # A named remote's tracking refs describe its FETCH repository, so they
-  # count only when every push URL (pushurl / pushInsteadOf applied, which
-  # `get-url --push` does) is that one fetch URL. Otherwise this is a URL push.
-  _gg_remote_name=""
+  # Which remotes' tracking refs describe the destination? A remote counts
+  # when git pushes to its one fetch URL: by name, every push URL (pushurl /
+  # pushInsteadOf applied, which `get-url --push` does) is that fetch URL;
+  # otherwise the destination URL ($2) names the same repository as a remote's
+  # fetch URL (git_guard_url_key). That covers a push by URL to a configured
+  # remote and an ssh pushurl beside an https fetch URL. A pushurl to another
+  # repository matches nothing, and only the reported old values count.
+  _gg_remote_names=""
+  _gg_dest="${2:-${1:-}}"
   if [ -n "${1:-}" ] && git remote 2>/dev/null | grep -Fqx -- "$1" &&
      _gg_fetch_urls="$(git remote get-url --all -- "$1" 2>/dev/null)" &&
      _gg_push_urls="$(git remote get-url --push --all -- "$1" 2>/dev/null)" &&
      [ -n "$_gg_fetch_urls" ] && [ "$(printf '%s\n' "$_gg_fetch_urls" | wc -l)" -eq 1 ] &&
      [ -z "$(printf '%s\n' "$_gg_push_urls" | grep -Fvx -- "$_gg_fetch_urls")" ]; then
-    _gg_remote_name="$1"
+    _gg_remote_names="$1"
+  else
+    _gg_remote_names="$(git_guard_destination_remotes "${2:-}")"
   fi
+  _gg_remote_args=""
+  for _gg_name in $_gg_remote_names; do
+    _gg_remote_args="$_gg_remote_args --remotes=$_gg_name"
+  done
   # One extra commit distinguishes a full page from overflow. Count the
   # complete range only when the over-cap diagnostic needs the exact total.
   # shellcheck disable=SC2086  # word-split lists of full commit ids
@@ -253,6 +344,12 @@ git_guard_scan_pushed() {
     return 1
   fi
   [ "$#" -gt 0 ] || return 0
+  # A new ref with no remote to bound it walks the whole history behind the
+  # tip (up to the cap below). Say why, so a slow push explains itself.
+  if [ -z "$_gg_remote_args" ] && [ "$_gg_unknown_old" = 1 ]; then
+    printf "git-guard pre-push: no configured remote fetches '%s', so its history is unknown here; scanning %s commit(s) not in the old value(s) it reported.\n" \
+      "$_gg_dest" "${_gg_total:-$#}" >&2
+  fi
   if [ "$#" -gt "$git_guard_scan_cap" ]; then
     printf 'git-guard pre-push: %s new commits; scanning the newest %s for secrets.\n' \
       "$_gg_total" "$git_guard_scan_cap" >&2
@@ -277,7 +374,7 @@ if [ -f "$git_guard_hook_dir/common/secret_scan.sh" ] && [ ! -t 0 ]; then
     trap 'rm -f "$git_guard_stdin"' EXIT
     git_guard_read_refs
   fi
-  git_guard_scan_pushed "${1:-}" || exit 1
+  git_guard_scan_pushed "${1:-}" "${2:-}" || exit 1
 fi
 
 # Backlog hygiene (common/hygiene.sh, docs/QA_TOOLING.md §12): refuse a push

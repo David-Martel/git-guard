@@ -1,0 +1,213 @@
+#!/bin/sh
+# Category 45 — the pre-push secret scan is bounded by what the destination
+# already holds, also when the push names the destination by URL or through a
+# remote whose pushurl is another spelling of its fetch URL.
+#
+# Why: on 2026-12-04 a push of a new branch to a remote with an ssh pushurl
+# beside its https fetch URL (and a push by URL) matched no remote, so nothing
+# but the reported old values was excluded. A new branch reports none, so the
+# scan walked the newest 500 commits of history; one merge commit took 1.7 to
+# 8.8 s, so such a push took 15 to 60+ minutes where a named push of the same
+# two commits took 3.2 s. The fix maps the destination URL to the remote that
+# fetches it after normalising the URL (scheme, userinfo, host case, ".git",
+# trailing slashes) and uses that remote's tracking refs.
+#
+# What must not change: every commit the destination may not hold is still
+# scanned. A URL that only resembles a remote's (another owner, a longer name,
+# a look-alike host, a userinfo trick, another port) must NOT match, and a
+# destination no remote fetches still scans its history, now with a warning
+# that says why. Test 40 keeps the cross-remote and foreign-pushurl controls.
+#
+# Commits are written with plumbing so no hook runs while building fixtures;
+# the fake secret is assembled at run time by gg_fixture_fake_secret.
+# shellcheck shell=sh
+
+# t_ss_commit REPO PARENT FILE CONTENT-FILE MSG — commit FILE (bytes of
+# CONTENT-FILE) on top of PARENT's tree (none for a root commit) without
+# running any hook. Echoes the sha.
+t_ss_commit() {
+  ( cd "$1" || exit 1
+    _blob="$(git hash-object -w "$4")" || exit 1
+    if [ -n "$2" ]; then
+      _tree="$( { git ls-tree "$2" | grep -v "	$3\$"; printf '100644 blob %s\t%s\n' "$_blob" "$3"; } | git mktree)" || exit 1
+      printf '%s\n' "$5" | git commit-tree -p "$2" "$_tree"
+    else
+      _tree="$(printf '100644 blob %s\t%s\n' "$_blob" "$3" | git mktree)" || exit 1
+      printf '%s\n' "$5" | git commit-tree "$_tree"
+    fi )
+}
+
+# t_ss_check MSG TEST... — run a test command, record ok/FAIL under MSG.
+t_ss_check() {
+  _msg="$1"; shift
+  if "$@"; then t_ok "$_msg"; else t_fail "$_msg"; fi
+}
+t_ss_not() { ! "$@" >/dev/null 2>&1; }
+# t_ss_got N — the last t_ss_scan passed and handed the scanner exactly N commits.
+t_ss_got() { [ "$t_ss_rc" = 0 ] && [ "$t_ss_count" = "$1" ]; }
+
+# t_ss_scan REMOTE-ARG DEST-URL TIP [OLD] — run a copy of the real hook whose
+# secret scanner only records its arguments, as git would for a push of TIP
+# to refs/heads/feat (a new ref unless OLD is given). Sets t_ss_rc and
+# t_ss_count (commits handed to the scanner; 0 when it was not called).
+t_ss_scan() {
+  rm -f "$t_ss_stub/scanned"
+  printf 'refs/heads/feat %s refs/heads/feat %s\n' "$3" "${4:-$t_ss_zero}" > "$t_ss_stub/refs"
+  ( cd "$t_ss_repo" && GG_SS_STUB="$t_ss_stub" sh "$t_ss_stub/hooks/pre-push" "$1" "$2" < "$t_ss_stub/refs" ) \
+    > "$t_ss_stub/output" 2>&1
+  t_ss_rc=$?
+  t_ss_count=0
+  if [ -f "$t_ss_stub/scanned" ]; then
+    t_ss_count=$(( $(grep -c . "$t_ss_stub/scanned") - 1 ))   # minus --commits
+  fi
+}
+
+t_case_prepush_scan_scope() {
+  # Protects: a fast, still complete pushed-range secret scan for URL pushes and twin pushurls.
+  # Detects: the history walk falling back to the 500-commit cap when a remote fetches the
+  #   destination, a look-alike URL being trusted, a lost warning, and a secret in a new
+  #   commit passing.
+  # Needs: local Git and the isolated scanner recorder; no network (example hosts are never contacted).
+  # Breadcrumb: hooks/pre-push git_guard_url_key, git_guard_destination_remotes, git_guard_scan_pushed.
+  t_begin "45 pre-push: secret scan bounded by the destination's remote, URL and pushurl pushes"
+  t_ss_dir="$(mktemp -d "$GG_T_TMPROOT/prepush45.XXXXXX")" || { t_fail "mktemp"; return 1; }
+  t_ss_repo="$(gg_mktemp_repo)" || { t_fail "fixture repo could not be created"; return 1; }
+  t_ss_zero=0000000000000000000000000000000000000000
+  r="$t_ss_repo"; log="$t_ss_dir/push.log"
+
+  # --- fixture: five published commits, then one new commit per branch -----
+  git init -q --bare "$r.remote" || { t_fail "bare remote"; return 1; }
+  base=""
+  for i in 1 2 3 4 5; do
+    printf 'line %s\n' "$i" > "$t_ss_dir/c.txt"
+    base="$(t_ss_commit "$r" "$base" history.txt "$t_ss_dir/c.txt" "history $i")" || { t_fail "history commit $i"; return 1; }
+  done
+  (
+    cd "$r" || exit 1
+    git update-ref refs/heads/main "$base" &&
+      git symbolic-ref HEAD refs/heads/main &&
+      git remote add origin "$r.remote" &&
+      git config core.hooksPath "$GG_ROOT/hooks" &&
+      git push -q origin main >/dev/null 2>&1 &&
+      git fetch -q origin
+  ) || { t_fail "fixture: publish main to origin"; return 1; }
+  fetch_url="$(git -C "$r" remote get-url origin)"
+  printf 'clean\n' > "$t_ss_dir/clean.txt"
+  clean="$(t_ss_commit "$r" "$base" clean.txt "$t_ss_dir/clean.txt" "one new clean commit")"
+  mkdir -p "$t_ss_dir/leak"; gg_fixture_fake_secret "$t_ss_dir/leak"
+  leak="$(t_ss_commit "$r" "$base" leak.js "$t_ss_dir/leak/leak.js" "new commit, made where no hook ran")"
+  t_ss_check "fixture: origin/main tracks the five published commits" \
+    [ "$(git -C "$r" rev-list --count refs/remotes/origin/main)" = 5 ]
+
+  # A hosted remote that is never contacted: its tracking ref is written
+  # directly, as a fetch would have left it.
+  ( cd "$r" && git remote add hub "https://GitHub.Example/Owner/Repo.git" &&
+    git update-ref refs/remotes/hub/main "$base" ) || { t_fail "fixture: hub remote"; return 1; }
+
+  # Scanner recorder: the real hook, a stub scanner.
+  t_ss_stub="$t_ss_dir/stub"
+  mkdir -p "$t_ss_stub/hooks/common" &&
+    cp "$GG_ROOT/hooks/pre-push" "$t_ss_stub/hooks/pre-push" &&
+    cp "$GG_ROOT/VERSION" "$t_ss_stub/VERSION" || { t_fail "fixture: stub hook"; return 1; }
+  cat > "$t_ss_stub/hooks/common/secret_scan.sh" <<'SH'
+#!/bin/sh
+printf '%s\n' "$@" > "$GG_SS_STUB/scanned"
+SH
+  expect_new="$(git -C "$r" rev-list "$clean" --not "$base")"
+
+  # --- the destination is a remote's fetch URL: scan only the new commit ----
+  t_ss_scan "$fetch_url" "$fetch_url" "$clean"
+  t_expect_rc 0 "$t_ss_rc" "URL push to origin's fetch URL: clean new branch passes"
+  t_ss_check "URL push to origin's fetch URL: scans only the 1 new commit (scanned $t_ss_count)" \
+    [ "$t_ss_count" = 1 ]
+  t_ss_check "URL push to origin's fetch URL: the scanned commit is the new one" \
+    grep -qx "$expect_new" "$t_ss_stub/scanned"
+  t_ss_check "URL push to a known remote: no unknown-history warning" \
+    t_ss_not grep -q 'no configured remote fetches' "$t_ss_stub/output"
+
+  # The same repository under the other spellings it is fetched and pushed by.
+  for dest in "$fetch_url/" \
+              "git@github.example:Owner/Repo.git" \
+              "ssh://git@github.example/Owner/Repo" \
+              "https://user@github.example/Owner/Repo/" \
+              "HTTPS://GITHUB.EXAMPLE/Owner/Repo.git"; do
+    t_ss_scan "$dest" "$dest" "$clean"
+    t_ss_check "URL push to '$dest': scans only the 1 new commit (scanned $t_ss_count)" \
+      t_ss_got 1
+  done
+
+  # --- a remote whose pushurl is another spelling of its fetch URL ----------
+  git -C "$r" config remote.hub.pushurl "git@github.example:Owner/Repo.git"
+  t_ss_scan hub "git@github.example:Owner/Repo.git" "$clean"
+  t_ss_check "hub with an ssh pushurl twin: scans only the 1 new commit (scanned $t_ss_count)" \
+    t_ss_got 1
+  git -C "$r" config remote.origin.pushurl "$fetch_url/"
+  t_ss_scan origin "$fetch_url/" "$clean"
+  t_ss_check "origin with a pushurl twin: scans only the 1 new commit (scanned $t_ss_count)" \
+    t_ss_got 1
+  git -C "$r" config --unset remote.origin.pushurl
+
+  # A pushurl to ANOTHER repository bounds nothing: the history is scanned.
+  git -C "$r" config remote.hub.pushurl "https://github.example/Owner/Fork.git"
+  t_ss_scan hub "https://github.example/Owner/Fork.git" "$clean"
+  t_ss_check "hub with a pushurl to a fork: scans all 6 commits (scanned $t_ss_count)" \
+    t_ss_got 6
+  git -C "$r" config --unset remote.hub.pushurl
+
+  # --- look-alike destinations must not borrow hub's or origin's history ----
+  for dest in "https://github.example/Other/Repo" \
+              "https://github.example/Owner/Repo2" \
+              "https://github.example/owner/repo" \
+              "https://github.example.evil.example/Owner/Repo" \
+              "https://github.example@evil.example/Owner/Repo" \
+              "https://evil.example?@github.example/Owner/Repo" \
+              "https://evil.example#@github.example/Owner/Repo" \
+              'https://evil.example\@github.example/Owner/Repo' \
+              "ssh://git@github.example:2222/Owner/Repo" \
+              "git@github.example:/Owner/Repo" \
+              "persistent-https::github.example/Owner/Repo" \
+              "$fetch_url.git"; do
+    t_ss_scan "$dest" "$dest" "$clean"
+    t_ss_check "look-alike '$dest': scans all 6 commits (scanned $t_ss_count)" \
+      t_ss_got 6
+  done
+
+  # --- no remote fetches the destination: scan the history and say why -----
+  t_ss_scan "$t_ss_dir/nowhere.git" "$t_ss_dir/nowhere.git" "$clean"
+  t_ss_check "unknown destination: scans all 6 commits (scanned $t_ss_count)" \
+    t_ss_got 6
+  t_ss_check "unknown destination: warns with the reason" \
+    grep -q "no configured remote fetches '$t_ss_dir/nowhere.git', so its history is unknown here" "$t_ss_stub/output"
+  t_ss_check "unknown destination: the warning gives the commit count" \
+    grep -q "scanning 6 commit(s) not in the old value(s) it reported" "$t_ss_stub/output"
+  # An update whose old value this clone has is bounded by it: no warning.
+  t_ss_scan "$t_ss_dir/nowhere.git" "$t_ss_dir/nowhere.git" "$clean" "$base"
+  t_ss_check "unknown destination, known old value: scans the 1 new commit (scanned $t_ss_count)" \
+    t_ss_got 1
+  t_ss_check "unknown destination, known old value: no warning" \
+    t_ss_not grep -q 'no configured remote fetches' "$t_ss_stub/output"
+
+  # --- real pushes: a secret in the new commit is still BLOCKED -------------
+  ( cd "$r" && git push "$fetch_url" "$leak:refs/heads/leaky" >"$log" 2>&1 ); rc=$?
+  t_ss_check "URL push of a new branch with a secret in its new commit is BLOCKED (rc=$rc)" [ "$rc" -ne 0 ]
+  t_ss_check "URL push: the block names the new commit" grep -q "$leak" "$log"
+  t_ss_check "URL push: nothing reached the remote" \
+    t_ss_not git -C "$r.remote" rev-parse -q --verify refs/heads/leaky
+
+  git -C "$r" config remote.origin.pushurl "$fetch_url/"
+  ( cd "$r" && git push origin "$leak:refs/heads/leaky" >"$log" 2>&1 ); rc=$?
+  git -C "$r" config --unset remote.origin.pushurl
+  t_ss_check "pushurl-twin push of a new branch with a secret is BLOCKED (rc=$rc)" [ "$rc" -ne 0 ]
+  t_ss_check "pushurl-twin push: the block names the new commit" grep -q "$leak" "$log"
+  t_ss_check "pushurl-twin push: nothing reached the remote" \
+    t_ss_not git -C "$r.remote" rev-parse -q --verify refs/heads/leaky
+
+  git init -q --bare "$t_ss_dir/empty.git"
+  ( cd "$r" && git push "$t_ss_dir/empty.git" "$leak:refs/heads/leaky" >"$log" 2>&1 ); rc=$?
+  t_ss_check "push to a destination no remote fetches, secret in the new commit: BLOCKED (rc=$rc)" [ "$rc" -ne 0 ]
+  t_ss_check "unknown-destination push: the block names the new commit" grep -q "$leak" "$log"
+  t_ss_check "unknown-destination push: nothing reached the destination" \
+    t_ss_not git -C "$t_ss_dir/empty.git" rev-parse -q --verify refs/heads/leaky
+
+  rm -rf "$r.remote" "$t_ss_dir"; gg_rmrepo "$r"
+}
