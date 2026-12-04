@@ -252,6 +252,7 @@ no tool is required. The table shows where each reads its config.
 | shellcheck | `PATH` | none |
 | cargo | `PATH` | repo `rustfmt.toml` / `Cargo.toml` |
 | dotnet | `PATH` | repo `.editorconfig` |
+| clang-format | `PATH` | repo `.clang-format` (skips vendored trees when absent) |
 | Reserved-path inventory | bundled Rust source + `rustc` on Linux x64/ARM64; physical POSIX scan otherwise | external `NUKENUL_BIN` is never executed |
 
 A blocking mypy that fails shows its first 20 lines of output. When the only mypy
@@ -281,6 +282,7 @@ Files OWNED by this subsystem (all under `~/.git-hooks/common/` unless noted):
 | File | Role |
 |---|---|
 | `qa_gate.sh` | the QA engine (language gating, config, ast-grep, checks) |
+| `fleet_policy.sh` | changed-line fleet policy gate (`policy.python_min_version`, `policy.retired_vigil_ref`) |
 | `qa-gate.conf` | GLOBAL DEFAULT config (block/warn/off per check) |
 | `qa-sgconfig.yml` | ast-grep root config → points at the validated rule cache |
 | `qa-rules/` | VALIDATED rule cache (auto-rebuilt; see §4) |
@@ -448,6 +450,9 @@ rust.fmt=warn   rust.clippy=off
 python.ruff_check=block   python.ruff_format=warn   python.mypy=warn   python.basedpyright=warn
 shell.shellcheck=block
 csharp.format=warn
+cpp.clang_format=warn
+policy.python_min_version=block  # reject newly added Python <=3.12 floors/pins
+policy.retired_vigil_ref=block   # reject newly added retired vigil-paradigm / renamed vigil-* URLs
 powershell.astgrep=warn   powershell.psscriptanalyzer=warn
 validate.json=block   validate.yaml=warn
 largefile=warn   largefile_kb=5120
