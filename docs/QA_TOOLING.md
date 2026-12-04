@@ -113,6 +113,8 @@ branch. "Unset" means the default behaviour applies.
 | `GIT_GUARD_STORE` | `install.sh` | Version store root (default `~/.local/share/git-guard`). Same as `--store`. |
 | `GIT_GUARD_HOOKS_LINK` | `install.sh` | Path of the hooks symlink that `core.hooksPath` is set to (default `~/.git-hooks`). Same as `--hooks-link`. |
 | `GIT_GUARD_PRECOMMIT_SUBMODULES` | `hooks/common/precommit-provider.sh` (via `pre-push`) | Submodule policy of the declared pre-commit pre-push route: `validate` (default) checks each gitlink recursively, `refuse` refuses any gitlink. Beats `git config gitGuard.precommitSubmodules`; any other value refuses. |
+| `GIT_GUARD_PREPUSH_CACHE` | `hooks/common/prepush_cache.sh` (via `pre-push`) | `1` turns the pre-push pass cache on for this push, `0` forces it off even when `gitGuard.prepushCache` is true. Unset means the config decides (off by default). See §11a. |
+| `GIT_GUARD_PREPUSH_CACHE_SALT` | `hooks/common/prepush_cache.sh` | Any extra input the repo's gate depends on (a toolchain version, a lockfile hash); a different value never reuses a pass recorded under another. See §11a. |
 | `GIT_GUARD_HYGIENE` | `hooks/common/hygiene.sh` (via `pre-push`, `post-checkout`) | Backlog-limit mode for this invocation: `off`, `warn` or `enforce`. Beats `git config hygiene.mode`; an unknown value means `warn`. See §12. |
 | `GIT_GUARD_HYGIENE_GH` | `hooks/common/hygiene.sh` | `gh` executable for the open-PR count (tests stub it). |
 | `GIT_GUARD_TEST_PAUSE_AFTER_RESOLVE` | `hooks/pre-commit` | **Test-only** seam (seconds to sleep after the version resolve). Never set it in real use. |
@@ -736,6 +738,58 @@ values, and what was skipped.
 `GIT_GUARD_PRESERVE_EXEMPTION=0` in the environment. The environment can only
 disable it. A malformed `.qa-gate.conf` also disables it (fail closed), and the
 normal gate then reports the error.
+
+## 11a. Pre-push pass cache
+
+A repo's pre-push gate can take minutes. stm32n6570's unit suite took 10-18
+minutes on a loaded bench host on 2026-11-29, and a push the remote then
+refused (non-fast-forward, network, auth) ran the whole gate again on retry.
+The pass cache ([prepush_cache.sh](../hooks/common/prepush_cache.sh)) lets an
+identical retry skip the repo's downstream gate, and only that gate. LFS upload,
+identity attestation, the `preserve/*` exemption, the pushed-range secret
+scan, hygiene and the quality mandate run on every push as before.
+
+It is off unless enabled: `git config gitGuard.prepushCache true` in a repo
+(or globally), or `GIT_GUARD_PREPUSH_CACHE=1` for one push.
+`GIT_GUARD_PREPUSH_CACHE=0` forces it off. A cached pass is used only when
+all of these hold:
+
+- the downstream provider is a runnable `GIT_GUARD_DOWNSTREAM_PRE_PUSH`,
+  `.git-guard/pre-push.local` or lefthook (a `pre-commit` provider is never
+  cached), its raw file bytes hash cleanly (`git hash-object --no-filters`),
+  and repository resolution matches the pushed repository;
+- the worktree is clean: no staged, unstaged, untracked, or submodule change
+  (`--ignore-submodules=none`), and no `assume-unchanged` or `skip-worktree`
+  index flags in the worktree or any initialized submodule (ignored files do
+  not count);
+- every ref the push publishes has HEAD's tree, so the gate that ran in this
+  worktree tested what is being published;
+- a record exists for the key, written only after the same gate exited 0 in
+  this worktree and post-gate revalidation reproduced the exact pre-gate key
+  (any mid-gate edit to tracked files, index, HEAD, submodules or provider
+  skips recording), and is younger than `gitGuard.prepushCacheTtlMinutes`
+  (default 1440).
+
+The key hashes HEAD's commit and tree, the raw on-disk tracked worktree content
+digest (`git hash-object --no-filters`, so Git clean filters cannot hide
+tracked source edits from `git status`), the worktree path, git-guard's
+`VERSION`, the remote name and URL, the exact ref transaction stream (local
+ref, local commit, remote ref, previous remote tip), the provider identity
+(its kind plus verified raw `--no-filters` content hashes of the hook file or
+lefthook config, any `lefthook-local` override and the lefthook version), the
+recursive submodule checkout state (initialized vs uninitialized, each gitlink
+commit and path, plus each initialized submodule's raw tracked worktree content
+digest) and `GIT_GUARD_PREPUSH_CACHE_SALT`. Ignored files
+are invisible to the key, so a gate that reads build outputs or a toolchain
+should put their identity in the salt. Any change to the remote, target ref,
+remote tip, commit SHA, provider readiness, or submodule state (including
+initializing or deinitializing a submodule) misses the cache and runs the gate.
+A failed gate is never recorded. A hit prints `git-guard pre-push: downstream
+gate skipped: this clean tree passed it N min ago in this worktree` before the
+usual receipt. Records live in
+`$(git rev-parse --git-common-dir)/git-guard/prepush-pass/` and expire with
+the TTL. [tests/45-prepush-cache.t.sh](../tests/45-prepush-cache.t.sh) covers
+the identical-retry positive control and every negative condition above.
 
 ## 12. Backlog hygiene limits
 
