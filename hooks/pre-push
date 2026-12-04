@@ -215,8 +215,10 @@ fi
 # not hold; a missed match only scans more. So every doubtful form misses.
 git_guard_url_key() {
   _gk_url="$1"
+  # An HTTP client ends the authority at ? or # (and some at \), so the host
+  # after the last @ would not be the host it connects to: no key.
   case "$_gk_url" in
-    '' | *[[:space:]]* | *::*) return 0 ;;
+    '' | *[[:space:]]* | *::* | *[?#]* | *\\*) return 0 ;;
   esac
   case "$_gk_url" in
     *://*)

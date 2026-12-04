@@ -160,6 +160,9 @@ SH
               "https://github.example/owner/repo" \
               "https://github.example.evil.example/Owner/Repo" \
               "https://github.example@evil.example/Owner/Repo" \
+              "https://evil.example?@github.example/Owner/Repo" \
+              "https://evil.example#@github.example/Owner/Repo" \
+              'https://evil.example\@github.example/Owner/Repo' \
               "ssh://git@github.example:2222/Owner/Repo" \
               "git@github.example:/Owner/Repo" \
               "persistent-https::github.example/Owner/Repo" \

@@ -95,9 +95,9 @@ only the new commit, that look-alike URLs scan the whole history, and that the
 unknown-destination warning appears. Real pushes check that a secret in a new
 commit is still refused on each route. Independent review is pending. The
 control file SHA-256 is
-`e3d70f8599bd102196a36f05ccde116d81bdef36502b3c3c511a708526bbec9c`.
+`a703e8d221b40a54b5a67c203a219b2825659d23b6c555518e91f14f42345d2f`.
 The hook SHA-256 is
-`d9293e7e0aba10e49f769f894594b07bdd3f9afc8b4212548ef21e1a2adb5808`.
+`2b104a9b5a1a37ae4962446b106bff7531b1af94dced4279391ddff243a1e555`.
 
 ### Bypass / escape hatches (documented, not accidental)
 - `LEFTHOOK=0 git commit …` — short-circuits the stub BEFORE the git-guard block
