@@ -67,7 +67,9 @@ fp_tmp="$(mktemp -d "${TMPDIR:-/tmp}/gg-fleet-policy.XXXXXX")" || {
   printf '%s\n' "fleet_policy.sh: cannot create temp directory" >&2
   exit 2
 }
-trap 'rm -rf "$fp_tmp"' EXIT INT TERM
+trap 'rm -rf "$fp_tmp"' EXIT
+trap 'rm -rf "$fp_tmp"; exit 130' INT
+trap 'rm -rf "$fp_tmp"; exit 143' TERM
 
 if ! git -c core.quotePath=false -c diff.interHunkContext=0 diff --cached -U0 \
      --no-color --no-ext-diff --no-textconv --diff-filter=ACMR \
@@ -78,7 +80,7 @@ fi
 
 [ -s "$fp_tmp/diff" ] || exit 0
 
-FP_PY_MODE="$fp_py_mode" FP_VIGIL_MODE="$fp_vigil_mode" awk '
+FP_PY_MODE="$fp_py_mode" FP_VIGIL_MODE="$fp_vigil_mode" FP_WF_CHANGED="$fp_tmp/wf_changed" awk '
   function unq(s,   out, i, c, n, o) {
     if (substr(s, 1, 1) != "\"" || substr(s, length(s), 1) != "\"") return s
     s = substr(s, 2, length(s) - 2)
@@ -107,11 +109,15 @@ FP_PY_MODE="$fp_py_mode" FP_VIGIL_MODE="$fp_vigil_mode" awk '
     return (p ~ /(^|\/)(vendor|_vendor|third_party|node_modules|\.venv|site-packages)\// || p ~ /(^|\/)external[^\/]*\//)
   }
 
-  function is_py_config(p) {
-    if (p ~ /(^|\/)(pyproject\.toml|setup\.cfg|setup\.py|ruff\.toml|\.ruff\.toml|mypy\.ini|\.mypy\.ini|\.python-version)$/) return 1
+  function is_workflow_yaml(p) {
     if (p ~ /^\.github\/workflows\/[^\/]+\.(yml|yaml)$/) return 1
     if (p ~ /^\.github\/actions\/.*\/action\.(yml|yaml)$/) return 1
     return 0
+  }
+
+  function is_py_config(p) {
+    if (p ~ /(^|\/)(pyproject\.toml|setup\.cfg|setup\.py|ruff\.toml|\.ruff\.toml|mypy\.ini|\.mypy\.ini|\.python-version)$/) return 1
+    return is_workflow_yaml(p)
   }
 
   function is_vigil_exempt(p) {
@@ -136,6 +142,7 @@ FP_PY_MODE="$fp_py_mode" FP_VIGIL_MODE="$fp_vigil_mode" awk '
   BEGIN {
     py_mode = ENVIRON["FP_PY_MODE"]
     vigil_mode = ENVIRON["FP_VIGIL_MODE"]
+    wf_changed_path = ENVIRON["FP_WF_CHANGED"]
     blocked = 0
     warned = 0
     cur = ""
@@ -167,10 +174,14 @@ FP_PY_MODE="$fp_py_mode" FP_VIGIL_MODE="$fp_vigil_mode" awk '
     next
   }
 
-  hdr == 0 && cur != "" && substr($0, 1, 1) == "+" && substr($0, 1, 3) != "+++" {
+  hdr == 0 && cur != "" && substr($0, 1, 1) == "+" {
     text = substr($0, 2)
     cur_line = lineno
     lineno++
+
+    if (py_mode != "off" && !is_vendored(cur) && is_workflow_yaml(cur)) {
+      printf "%s\t%d\n", cur, cur_line >> wf_changed_path
+    }
 
     if (has_exemption(text)) next
 
@@ -187,8 +198,15 @@ FP_PY_MODE="$fp_py_mode" FP_VIGIL_MODE="$fp_vigil_mode" awk '
             emit(py_mode, "policy.python_min_version", cur, cur_line,
                  "pins Python <=3.12 (" trimmed "); fleet minimum is 3.14 (add `# SAFETY: <reason>` for explicit ROS/sealed lanes)")
           }
+        } else if (cur ~ /(^|\/)setup\.cfg$/) {
+          cfg_line = text
+          sub(/[[:space:]]+#.*$/, "", cfg_line)
+          if (cfg_line ~ /^[[:space:]]*python_requires[[:space:]]*=[[:space:]]*["\047]?[^#]*(>=|==|~=|<=|>)[[:space:]]*3\.(8|9|10|11|12)([^0-9]|$)/) {
+            emit(py_mode, "policy.python_min_version", cur, cur_line,
+                 "declares Python <=3.12 floor in setup.cfg; fleet minimum is >=3.14 (add `# SAFETY: <reason>` for explicit ROS/sealed lanes)")
+          }
         } else {
-          if (text ~ /(requires[-_]python|python_requires)[[:space:]]*=[[:space:]]*["\047][^"\047]*(>=|==|~=|<=)[[:space:]]*3\.(8|9|10|11|12)([^0-9]|$)/) {
+          if (text ~ /(requires[-_]python|python_requires)[[:space:]]*=[[:space:]]*["\047][^"\047]*(>=|==|~=|<=|>)[[:space:]]*3\.(8|9|10|11|12)([^0-9]|$)/) {
             emit(py_mode, "policy.python_min_version", cur, cur_line,
                  "declares Python <=3.12 floor; fleet minimum is >=3.14 (add `# SAFETY: <reason>` for explicit ROS/sealed lanes)")
           } else if (text ~ /target-version[[:space:]]*=[[:space:]]*["\047]py3(8|9|10|11|12)["\047]/) {
@@ -197,8 +215,8 @@ FP_PY_MODE="$fp_py_mode" FP_VIGIL_MODE="$fp_vigil_mode" awk '
           } else if (text ~ /python_version[[:space:]]*=[[:space:]]*["\047]?3\.(8|9|10|11|12)([^0-9]|$)/) {
             emit(py_mode, "policy.python_min_version", cur, cur_line,
                  "sets type-checker python_version <=3.12; fleet minimum is 3.14 (add `# SAFETY: <reason>` for explicit lanes)")
-          } else if (cur ~ /^\.github\/(workflows|actions)\// &&
-                     text ~ /(python-version|PYTHON_VERSION)[[:space:]]*:[[:space:]]*(\[[^]]*)?["\047]?3\.(8|9|10|11|12)([^0-9]|$)/) {
+          } else if (is_workflow_yaml(cur) &&
+                     text ~ /(python[-_]version|PYTHON_VERSION)[[:space:]]*:[[:space:]]*(\[[^]]*)?["\047]?3\.(8|9|10|11|12)([^0-9]|$)/) {
             emit(py_mode, "policy.python_min_version", cur, cur_line,
                  "workflow pins Python <=3.12; fleet minimum is 3.14 (add `# SAFETY: <reason>` for explicit ROS/sealed lanes)")
           }
@@ -223,6 +241,108 @@ fp_rc=$?
 if [ "$fp_rc" -ne 0 ]; then
   printf 'fleet_policy.sh: awk failed (rc=%d): %s\n' "$fp_rc" "$(head -n 3 "$fp_tmp/awk.err" | tr '\n' ' ')" >&2
   exit 2
+fi
+
+# Pass 2: Inspect staged YAML context for multiline workflow python-version lists
+# and block scalars while attributing findings strictly to changed lines.
+if [ "$fp_py_mode" != "off" ] && [ -s "$fp_tmp/wf_changed" ]; then
+  awk -F '	' '!seen[$1]++ { print $1 }' "$fp_tmp/wf_changed" > "$fp_tmp/wf_files" 2> "$fp_tmp/awk.err"
+  fp_rc=$?
+  if [ "$fp_rc" -ne 0 ]; then
+    printf 'fleet_policy.sh: awk workflow list failed (rc=%d): %s\n' "$fp_rc" "$(head -n 3 "$fp_tmp/awk.err" | tr '\n' ' ')" >&2
+    exit 2
+  fi
+
+  while IFS= read -r fp_wf; do
+    [ -n "$fp_wf" ] || continue
+    if ! git show ":$fp_wf" > "$fp_tmp/wf_blob" 2> "$fp_tmp/show.err"; then
+      printf 'fleet_policy.sh: git show ":%s" failed: %s\n' "$fp_wf" "$(head -n 3 "$fp_tmp/show.err" | tr '\n' ' ')" >&2
+      exit 2
+    fi
+    FP_PY_MODE="$fp_py_mode" FP_WF_FILE="$fp_wf" awk '
+      function has_exemption(line) {
+        return (index(line, "SAFETY:") > 0 || index(line, "historical:") > 0 || index(line, "HISTORICAL:") > 0)
+      }
+      function indent_of(s) {
+        match(s, /^[[:space:]]*/)
+        return RLENGTH
+      }
+      BEGIN {
+        py_mode = ENVIRON["FP_PY_MODE"]
+        wf_file = ENVIRON["FP_WF_FILE"]
+        in_pyver = 0
+        block_kind = ""
+        key_ind = 0
+      }
+      FNR == NR {
+        sub(/\r$/, "")
+        t = index($0, "\t")
+        if (t > 0 && substr($0, 1, t - 1) == wf_file) {
+          changed[substr($0, t + 1) + 0] = 1
+        }
+        next
+      }
+      {
+        sub(/\r$/, "")
+        raw = $0
+        trimmed = raw
+        sub(/^[[:space:]]+/, "", trimmed)
+        sub(/[[:space:]]+$/, "", trimmed)
+        if (trimmed == "" || substr(trimmed, 1, 1) == "#") next
+
+        ind = indent_of(raw)
+        if (in_pyver) {
+          if (block_kind == "list") {
+            if (ind < key_ind || (ind == key_ind && trimmed !~ /^-[[:space:]]/)) {
+              in_pyver = 0
+            }
+          } else {
+            if (ind <= key_ind) {
+              in_pyver = 0
+            }
+          }
+        }
+
+        if (in_pyver) {
+          if ((FNR in changed) && !has_exemption(raw)) {
+            val = trimmed
+            sub(/[[:space:]]+#.*$/, "", val)
+            if (block_kind == "list") {
+              if (val ~ /^-[[:space:]]+["\047]?3\.(8|9|10|11|12)(\.[0-9]+)?["\047]?$/) {
+                printf "%s\t%s\t%s\t%d\t%s\n", py_mode, "policy.python_min_version", wf_file, FNR,
+                       "workflow multiline python-version list pins Python <=3.12; fleet minimum is 3.14 (add `# SAFETY: <reason>` for explicit ROS/sealed lanes)"
+              }
+            } else {
+              if (val ~ /^["\047]?3\.(8|9|10|11|12)(\.[0-9]+)?["\047]?$/) {
+                printf "%s\t%s\t%s\t%d\t%s\n", py_mode, "policy.python_min_version", wf_file, FNR,
+                       "workflow multiline python-version block pins Python <=3.12; fleet minimum is 3.14 (add `# SAFETY: <reason>` for explicit ROS/sealed lanes)"
+              }
+            }
+          }
+          next
+        }
+
+        if (raw ~ /^[[:space:]]*(-[[:space:]]+)?(python[-_]version|PYTHON_VERSION)[[:space:]]*:[[:space:]]*[>|][-+]?[0-9]?[[:space:]]*(#.*)?$/) {
+          if (!has_exemption(raw)) {
+            in_pyver = 1
+            block_kind = "scalar"
+            key_ind = (match(raw, /^[[:space:]]*-[[:space:]]+/) ? RLENGTH : ind)
+          }
+        } else if (raw ~ /^[[:space:]]*(-[[:space:]]+)?(python[-_]version|PYTHON_VERSION)[[:space:]]*:[[:space:]]*(#.*)?$/) {
+          if (!has_exemption(raw)) {
+            in_pyver = 1
+            block_kind = "list"
+            key_ind = (match(raw, /^[[:space:]]*-[[:space:]]+/) ? RLENGTH : ind)
+          }
+        }
+      }
+    ' "$fp_tmp/wf_changed" "$fp_tmp/wf_blob" >> "$fp_tmp/findings" 2> "$fp_tmp/awk.err"
+    fp_rc=$?
+    if [ "$fp_rc" -ne 0 ]; then
+      printf 'fleet_policy.sh: awk workflow context failed (rc=%d): %s\n' "$fp_rc" "$(head -n 3 "$fp_tmp/awk.err" | tr '\n' ' ')" >&2
+      exit 2
+    fi
+  done < "$fp_tmp/wf_files"
 fi
 
 [ -s "$fp_tmp/findings" ] || exit 0

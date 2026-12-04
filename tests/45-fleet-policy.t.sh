@@ -64,14 +64,55 @@ t_case_fleet_policy() {
   ( cd "$r" && sh "$GG_ROOT/hooks/common/qa_gate.sh" ) >/dev/null 2>&1
   t_expect_rc 0 "$?" ".python-version 3.14 passes"
 
+  # 3b. Unquoted setup.cfg python_requires and >3.11 operator block; >=3.14 passes
+  printf '[metadata]\nname = demo\n\n[options]\npython_requires = >=3.12\n' > "$r/setup.cfg"
+  ( cd "$r" && git add setup.cfg ) >/dev/null 2>&1
+  ( cd "$r" && sh "$GG_ROOT/hooks/common/qa_gate.sh" ) >/dev/null 2>&1
+  t_expect_rc 1 "$?" "unquoted setup.cfg python_requires = >=3.12 blocks"
+
+  printf '[metadata]\nname = demo\n\n[options]\npython_requires = >3.11\n' > "$r/setup.cfg"
+  ( cd "$r" && git add setup.cfg ) >/dev/null 2>&1
+  ( cd "$r" && sh "$GG_ROOT/hooks/common/qa_gate.sh" ) >/dev/null 2>&1
+  t_expect_rc 1 "$?" "unquoted setup.cfg python_requires = >3.11 blocks"
+
+  printf '[metadata]\nname = demo\n\n[options]\npython_requires = >=3.14\n' > "$r/setup.cfg"
+  ( cd "$r" && git add setup.cfg ) >/dev/null 2>&1
+  ( cd "$r" && sh "$GG_ROOT/hooks/common/qa_gate.sh" ) >/dev/null 2>&1
+  t_expect_rc 0 "$?" "unquoted setup.cfg python_requires = >=3.14 passes"
+
+  # 3c. Multiline YAML workflow python-version lists & block scalars (changed-line only)
+  printf 'name: matrix\non: [push]\njobs:\n  test:\n    runs-on: ubuntu-latest\n    strategy:\n      matrix:\n        python-version:\n          - "3.12"\n          - "3.14"\n    steps:\n      - run: echo ok\n' > "$r/.github/workflows/matrix.yml"
+  ( cd "$r" && git add .github/workflows/matrix.yml ) >/dev/null 2>&1
+  ( cd "$r" && sh "$GG_ROOT/hooks/common/qa_gate.sh" ) >/dev/null 2>&1
+  t_expect_rc 1 "$?" "multiline workflow python-version list with 3.12 blocks"
+
+  printf 'name: block\non: [push]\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/setup-python@v5\n        with:\n          python-version: |\n            3.12\n            3.14\n' > "$r/.github/workflows/matrix.yml"
+  ( cd "$r" && git add .github/workflows/matrix.yml ) >/dev/null 2>&1
+  ( cd "$r" && sh "$GG_ROOT/hooks/common/qa_gate.sh" ) >/dev/null 2>&1
+  t_expect_rc 1 "$?" "multiline workflow python-version block scalar with 3.12 blocks"
+
+  printf 'name: matrix\non: [push]\njobs:\n  test:\n    runs-on: ubuntu-latest\n    strategy:\n      matrix:\n        python-version:\n          - "3.14"\n          - "3.15"\n    steps:\n      - run: echo ok\n' > "$r/.github/workflows/matrix.yml"
+  ( cd "$r" && git add .github/workflows/matrix.yml ) >/dev/null 2>&1
+  ( cd "$r" && sh "$GG_ROOT/hooks/common/qa_gate.sh" ) >/dev/null 2>&1
+  t_expect_rc 0 "$?" "multiline workflow python-version list with 3.14/3.15 passes"
+
   # 4. Untouched historical Python 3.12 debt does NOT block edits to unrelated lines
   r2="$(gg_mktemp_repo)"
   printf '[project]\nname = "legacy"\nrequires-python = ">=3.12"\ndescription = "old"\n' > "$r2/pyproject.toml"
-  ( cd "$r2" && git add pyproject.toml && git commit -m "seed legacy" ) >/dev/null 2>&1
+  mkdir -p "$r2/.github/workflows"
+  printf 'name: matrix\non: [push]\njobs:\n  test:\n    runs-on: ubuntu-latest\n    strategy:\n      matrix:\n        python-version:\n          - "3.12"\n    steps:\n      - run: echo ok\n' > "$r2/.github/workflows/ci.yml"
+  ( cd "$r2" && git add pyproject.toml .github/workflows/ci.yml && git commit -m "seed legacy" ) >/dev/null 2>&1
   printf '[project]\nname = "legacy"\nrequires-python = ">=3.12"\ndescription = "updated"\n' > "$r2/pyproject.toml"
-  ( cd "$r2" && git add pyproject.toml ) >/dev/null 2>&1
+  printf 'name: matrix\non: [push]\njobs:\n  test:\n    runs-on: ubuntu-latest\n    strategy:\n      matrix:\n        python-version:\n          - "3.12"\n          - "3.14"\n    steps:\n      - run: echo ok\n' > "$r2/.github/workflows/ci.yml"
+  ( cd "$r2" && git add pyproject.toml .github/workflows/ci.yml ) >/dev/null 2>&1
   ( cd "$r2" && sh "$GG_ROOT/hooks/common/qa_gate.sh" ) >/dev/null 2>&1
-  t_expect_rc 0 "$?" "untouched historical requires-python >=3.12 does not block unrelated edit"
+  t_expect_rc 0 "$?" "untouched historical requires-python and workflow list 3.12 do not block unrelated edits"
+
+  # Adding - "3.11" under an EXISTING untouched python-version: header MUST block
+  printf 'name: matrix\non: [push]\njobs:\n  test:\n    runs-on: ubuntu-latest\n    strategy:\n      matrix:\n        python-version:\n          - "3.12"\n          - "3.11"\n    steps:\n      - run: echo ok\n' > "$r2/.github/workflows/ci.yml"
+  ( cd "$r2" && git add .github/workflows/ci.yml ) >/dev/null 2>&1
+  ( cd "$r2" && sh "$GG_ROOT/hooks/common/qa_gate.sh" ) >/dev/null 2>&1
+  t_expect_rc 1 "$?" "adding 3.11 under untouched multiline python-version header blocks"
 
   # 5. Retired vigil-paradigm/ and renamed David-Martel/vigil-* URLs block; sentinel-* passes
   r3="$(gg_mktemp_repo)"
