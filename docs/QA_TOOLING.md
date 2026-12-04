@@ -325,7 +325,8 @@ index and scans them in one batch under their original relative paths. This
 keeps path-based rules and strict whole-file checks intact on partially staged
 files. A failed scan blocks with a diagnostic. The [panic-set regression
 tests](../tests/08-panic-set.t.sh) exercise both directions of a worktree/index
-disagreement.
+disagreement. See the [test review](ASTGREP_STAGED_REVIEW.json) for the exact
+reviewed source and test hashes.
 
 ### Classification (which rule blocks)
 - **BLOCK trio** (by ruleId): `avoid-static-mut`, `no-glob-reexport`,
