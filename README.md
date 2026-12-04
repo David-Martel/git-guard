@@ -94,8 +94,12 @@ explicit `RUSTUP_TOOLCHAIN` / `RUSTUP_HOME` remain authoritative. On Windows
 the hook that runs is this shell script under Git Bash, MSYS2 or Cygwin
 (`uname -s` `MINGW*`/`MSYS*`/`CYGWIN*`, or `MSYSTEM` set), and there it is
 **audit-only**: it prints `WOULD_REMOVE_ZERO_BYTE` and never deletes, pending
-Windows qualification. `nul-cleanup.ps1` is not wired into any hook. External
-`NUKENUL_BIN` tools are never executed.
+Windows qualification. Because it only reports there, it lists the paths Git can
+see (`git ls-files --cached --others --exclude-standard`) instead of walking the
+disk, so ignored build output costs nothing; tracked and staged paths, the only
+ones that can block, are all in that listing
+([docs/QA_TOOLING.md](docs/QA_TOOLING.md), tests/46). `nul-cleanup.ps1` is not
+wired into any hook. External `NUKENUL_BIN` tools are never executed.
 
 The physical POSIX scan makes two walks and a constant number of processes,
 not one shell per directory. A pre-pass lists nested Git scopes (a non-root
