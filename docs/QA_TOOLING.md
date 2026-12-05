@@ -252,7 +252,7 @@ no tool is required. The table shows where each reads its config.
 | shellcheck | `PATH` | none |
 | cargo | `PATH` | repo `rustfmt.toml` / `Cargo.toml` |
 | dotnet | `PATH` | repo `.editorconfig` |
-| Reserved-path inventory | audit-only platforms (Git Bash/MSYS/Cygwin): one `git ls-files --cached --others --exclude-standard` listing; elsewhere bundled Rust source + `rustc` on Linux x64/ARM64, physical POSIX scan otherwise | external `NUKENUL_BIN` is never executed; `GIT_GUARD_NUL_SCAN=walk` forces the physical scan |
+| Reserved-path inventory | bundled Rust source + `rustc` on Linux x64/ARM64; physical POSIX scan otherwise | external `NUKENUL_BIN` is never executed |
 
 A blocking mypy that fails shows its first 20 lines of output. When the only mypy
 found is a `PATH` install and it cannot load the project's configuration (for

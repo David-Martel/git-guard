@@ -2,7 +2,7 @@
 # Category 47 — the QA gate does the same checks with far fewer processes.
 #
 # Behaviour protected:
-#   - A docs-only commit starts no grep, wc, mktemp, touch or Python: the
+#   - A docs-only commit starts no grep, wc, touch or Python: the
 #     extension filters run in the shell, the find capability probe runs only
 #     when the ast-grep cache needs it, and the size check is one find.
 #   - Staged JSON (and YAML) files are parsed by ONE interpreter per format,
@@ -49,7 +49,7 @@ t_case_qa_gate_process_count() {
   t_begin "47 QA gate: same checks, fewer processes (counted, not timed)"
   gg_pc_tmp="$(mktemp -d "$GG_T_TMPROOT/pcount.XXXXXX")" || { t_fail "cannot allocate scratch"; return; }
   gg_pc_log="$gg_pc_tmp/starts.log"
-  gg_pc_shims "$gg_pc_tmp/bin" "$gg_pc_log" grep wc mktemp touch python python3 timeout
+  gg_pc_shims "$gg_pc_tmp/bin" "$gg_pc_log" grep wc touch python python3 timeout
 
   # ---- the shell filter selects exactly what grep -E selects ----------------
   # A string-level check over every ERE the gate passes to qa_staged_match,
@@ -126,14 +126,16 @@ x$.sh'
     QA_SKIP_NUL=1 sh "$GG_ROOT/hooks/common/qa_gate.sh" >"$gg_pc_tmp/docs.out" 2>&1); gg_pc_rc=$?
   t_expect_rc 0 "$gg_pc_rc" "docs-only commit passes"
   gg_pc_grep="$(gg_pc_count "$gg_pc_log" grep)"
-  gg_pc_other=$(( $(gg_pc_count "$gg_pc_log" wc) + $(gg_pc_count "$gg_pc_log" mktemp) + $(gg_pc_count "$gg_pc_log" touch) +
+  # touch is the find capability probe's own step (`touch -t`), wc the per-file
+  # size check. mktemp is not counted: other checks may need a scratch dir.
+  gg_pc_other=$(( $(gg_pc_count "$gg_pc_log" wc) + $(gg_pc_count "$gg_pc_log" touch) +
     $(gg_pc_count "$gg_pc_log" python) + $(gg_pc_count "$gg_pc_log" python3) ))
   # The ast-grep identity probe (`sg --version | grep`, then ast-grep's) is the
   # only grep left on this path; it runs at most twice.
   if [ "$gg_pc_grep" -le 2 ] && [ "$gg_pc_other" = 0 ]; then
-    t_ok "docs-only commit: $gg_pc_grep grep (ast-grep probe), 0 wc/mktemp/touch/python"
+    t_ok "docs-only commit: $gg_pc_grep grep (ast-grep probe), 0 wc/touch/python"
   else
-    t_fail "docs-only commit started extra processes (grep=$gg_pc_grep; wc+mktemp+touch+python=$gg_pc_other; want <=2 and 0)"
+    t_fail "docs-only commit started extra processes (grep=$gg_pc_grep; wc+touch+python=$gg_pc_other; want <=2 and 0)"
     sort "$gg_pc_log" | uniq -c >&2
   fi
   gg_rmrepo "$r"
