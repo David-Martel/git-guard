@@ -49,10 +49,10 @@ jobs:
     # the host behind it can move without a workflow change.
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: [self-hosted, Linux, X64, git-guard-docker]
-    # A hung step on a self-hosted runner holds the runner until GitHub's 24h ceiling —
-    # we measured a real 24h00m00s job elsewhere in this fleet. This suite finishes in
-    # ~2 min; 20 is generous and still fails fast.
-    timeout-minutes: 20
+    # Two Docker attempts on MS01 for #147 hit the 20-minute limit. The first
+    # passed 2,371 assertions before cleanup was cut off. The second was still
+    # running tests. Allow five more minutes while keeping the job bounded.
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v7
         with:
