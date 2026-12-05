@@ -201,16 +201,21 @@ x$.sh'
 
   # ---- --get-prefix: no subshell per key ------------------------------------
   # Subshell forks are not processes a PATH shim can see; bash's $BASHPID tells
-  # them apart. 22 mandate keys used to mean 22 forks.
+  # them apart. 22 mandate keys used to mean 22 forks. PS4 comes from a
+  # BASH_ENV file: bash ignores an inherited PS4 when it runs as root (the CI
+  # container), and the trace then matched nothing, so at least one counted
+  # process is required (the main shell) or the count proves nothing.
   if have bash; then
     r="$(gg_mktemp_repo)" || { t_fail "cannot create fixture repository"; return; }
-    (cd "$r" && PS4='+$BASHPID ' GIT_GUARD_RULES_DIR="$GG_BUNDLED" \
+    # shellcheck disable=SC2016  # $BASHPID is expanded by the traced bash
+    printf '%s\n' 'PS4='"'"'+$BASHPID '"'" > "$gg_pc_tmp/ps4.bash"
+    (cd "$r" && BASH_ENV="$gg_pc_tmp/ps4.bash" GIT_GUARD_RULES_DIR="$GG_BUNDLED" \
       bash -x "$GG_ROOT/hooks/common/qa_gate.sh" --get-prefix mandate. >"$gg_pc_tmp/prefix.out" 2>"$gg_pc_tmp/prefix.trace")
     gg_pc_keys="$(grep -c '^mandate\.' "$gg_pc_tmp/prefix.out")"
     gg_pc_forks="$(sed -n 's/^+*\([0-9][0-9]*\) .*/\1/p' "$gg_pc_tmp/prefix.trace" | sort -u | wc -l | tr -d ' ')"
-    if [ "$gg_pc_keys" -ge 20 ] && [ "$gg_pc_forks" -le 8 ]; then
+    if [ "$gg_pc_keys" -ge 20 ] && [ "$gg_pc_forks" -ge 1 ] && [ "$gg_pc_forks" -le 8 ]; then
       t_ok "--get-prefix mandate.: $gg_pc_keys keys answered from $gg_pc_forks shell processes"
-    else t_fail "--get-prefix mandate.: $gg_pc_keys keys, $gg_pc_forks shell processes (want >=20 keys, <=8 processes)"; fi
+    else t_fail "--get-prefix mandate.: $gg_pc_keys keys, $gg_pc_forks shell processes (want >=20 keys, 1-8 processes)"; fi
     gg_rmrepo "$r"
   else
     t_skip "--get-prefix fork count needs bash (for \$BASHPID)"

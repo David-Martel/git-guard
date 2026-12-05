@@ -51,19 +51,25 @@ t_case_reserved_path_visible() {
   : > "$r/worktrees/x/nul"
   git init -q "$r/sub"
   : > "$r/sub/nul"
-  # Ignored output: a candidate the walk reports and 300 ordinary entries the
+  # Ignored output: a candidate the walk reports and 100 ordinary entries the
   # listing must never visit.
   mkdir -p "$r/build/out"
   : > "$r/build/out/PRN"
   gg_vis_i=0
-  while [ "$gg_vis_i" -lt 300 ]; do : > "$r/build/out/f$gg_vis_i.o"; gg_vis_i=$((gg_vis_i + 1)); done
+  while [ "$gg_vis_i" -lt 100 ]; do : > "$r/build/out/f$gg_vis_i.o"; gg_vis_i=$((gg_vis_i + 1)); done
 
+  # A failing rustc keeps these walks on the POSIX find scan (the Windows
+  # walk) and skips a native compile per run; the tracked section below also
+  # compares against the native inventory once.
+  mkdir -p "$gg_vis_tmp/bin"
+  printf '#!/bin/sh\nexit 7\n' > "$gg_vis_tmp/bin/rustc"
+  chmod +x "$gg_vis_tmp/bin/rustc"
   gg_vis_run "$r" "$gg_vis_tmp/visible.log"; gg_vis_rc=$?
-  gg_vis_run "$r" "$gg_vis_tmp/walk.log" GIT_GUARD_NUL_SCAN=walk; gg_vis_walk_rc=$?
+  gg_vis_run "$r" "$gg_vis_tmp/walk.log" GIT_GUARD_NUL_SCAN=walk PATH="$gg_vis_tmp/bin:$PATH"; gg_vis_walk_rc=$?
   t_expect_rc 0 "$gg_vis_rc" "untracked-only fixture does not block"
   t_expect_rc "$gg_vis_walk_rc" "$gg_vis_rc" "listing and walk exit alike on untracked content"
-  # The forced walk is the native Rust inventory where rustc exists (Linux),
-  # which does not print scope lines, so only the candidates are compared.
+  # Candidates are compared with the walk; the scope line is checked on the
+  # listing only, since the native inventory (tracked section) prints none.
   gg_vis_missing=
   for gg_vis_line in \
     "WOULD_REMOVE_ZERO_BYTE (audit-only on this platform): $r/a/nul" \
@@ -95,7 +101,6 @@ t_case_reserved_path_visible() {
   else t_fail "audit-only scan walked the disk (finds=$gg_vis_finds listings=$gg_vis_lists; want 0 and 1)"; fi
 
   # A listing that fails must fall back to the walk, loudly, with the same result.
-  mkdir -p "$gg_vis_tmp/bin"
   gg_vis_real_git="$(command -v git)"
   cat > "$gg_vis_tmp/bin/git" <<GG_VIS_GIT
 #!/bin/sh
