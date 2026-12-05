@@ -148,7 +148,7 @@ qa_cfg_malformed() {
 # form a human writes in a .qa-gate.conf), checked before the dots->underscores
 # transform.
 # ----------------------------------------------------------------------------
-QA_KNOWN_KEYS="qa.enabled nul_cleanup astgrep astgrep_panics astgrep_autofix rust.fmt rust.clippy python.ruff_check python.ruff_format python.mypy python.basedpyright shell.shellcheck csharp.format powershell.astgrep powershell.psscriptanalyzer validate.json validate.yaml largefile largefile_kb rules_dir preserve_exemption"
+QA_KNOWN_KEYS="qa.enabled nul_cleanup astgrep astgrep_panics astgrep_autofix rust.fmt rust.clippy python.ruff_check python.ruff_format python.mypy python.basedpyright shell.shellcheck csharp.format cpp.clang_format powershell.astgrep powershell.psscriptanalyzer validate.json validate.yaml largefile largefile_kb rules_dir preserve_exemption policy.python_min_version policy.retired_vigil_ref"
 # Quality-mandate keys (hooks/common/mandate_scan.py RULES; docs/QA_TOOLING.md
 # "Quality mandate"). Read by mandate_scan.sh through `--get-prefix mandate.`,
 # never via qa_cfg here. Rule ids are underscore-only: the loader evals
@@ -1109,6 +1109,79 @@ qa_check_shell() {
 }
 
 # ----------------------------------------------------------------------------
+# CHECK: C/C++ (clang-format --dry-run --Werror on staged index content -> warn)
+# ----------------------------------------------------------------------------
+qa_check_cpp() {
+  files="$(qa_staged_match '\.(c|h|cc|cpp|cxx|hh|hpp|hxx)$')"
+  [ -n "$files" ] || return 0
+  mode="$(qa_cfg cpp.clang_format warn)"
+  [ "$mode" = "off" ] && return 0
+  have clang-format || { qa_dbg "clang-format absent"; return 0; }
+  _cpp_tmp="$(mktemp "${TMPDIR:-/tmp}/qa-cpp.XXXXXX")" || {
+    qa_block "clang-format gate: cannot create temp file."
+    return 0
+  }
+  _bad=""
+  _read_err=""
+  qa_ifs_lines
+  for f in $files; do
+    case "$f" in
+      vendor/*|*/vendor/*|_vendor/*|*/_vendor/*|third_party/*|*/third_party/*|external*/*|*/external*/*) continue ;;
+    esac
+    _mode="$(git -C "$REPO_ROOT" ls-files --stage -- "$f" 2>/dev/null | awk 'NR==1 { print $1 }')"
+    case "$_mode" in
+      100644|100755) ;;
+      *) continue ;;
+    esac
+    if ! git -C "$REPO_ROOT" show ":$f" > "$_cpp_tmp" 2>/dev/null; then
+      _read_err="${_read_err}${_read_err:+ }$f"
+      continue
+    fi
+    if ! ( cd "$REPO_ROOT" && clang-format --dry-run --Werror --assume-filename="$f" ) < "$_cpp_tmp" >/dev/null 2>&1; then
+      _bad="${_bad}${_bad:+ }$f"
+    fi
+  done
+  qa_ifs_restore
+  rm -f "$_cpp_tmp"
+  if [ -n "$_read_err" ]; then
+    qa_block "clang-format gate: failed to read staged content for: $_read_err."
+  fi
+  if [ -n "$_bad" ]; then
+    if [ "$mode" = "block" ]; then
+      qa_block "clang-format differences: $_bad."
+    else
+      qa_warn "clang-format would change files (non-blocking): $_bad."
+    fi
+  fi
+}
+
+# ----------------------------------------------------------------------------
+# CHECK: Fleet policy (changed lines in staged diff; zero Python dependency)
+#   - policy.python_min_version: reject newly added Python <=3.12 floors/pins
+#   - policy.retired_vigil_ref:  reject newly added retired vigil-paradigm/ or
+#                                renamed David-Martel/vigil-* GitHub URLs
+# ----------------------------------------------------------------------------
+qa_check_fleet_policy() {
+  _py_mode="$(qa_cfg policy.python_min_version block)"
+  _vigil_mode="$(qa_cfg policy.retired_vigil_ref block)"
+  [ "$_py_mode" = "off" ] && [ "$_vigil_mode" = "off" ] && return 0
+  if [ ! -f "$QA_SELF_DIR/fleet_policy.sh" ]; then
+    qa_block "hooks/common/fleet_policy.sh is missing; reinstall git-guard."
+    return 0
+  fi
+  sh "$QA_SELF_DIR/fleet_policy.sh" \
+    --python-min-version "$_py_mode" \
+    --retired-vigil-ref "$_vigil_mode" \
+    --repo-root "$REPO_ROOT"
+  _fp_rc=$?
+  if [ "$_fp_rc" -eq 1 ]; then
+    QA_FAILED=1
+  elif [ "$_fp_rc" -ne 0 ]; then
+    qa_block "fleet_policy.sh failed (exit $_fp_rc)."
+  fi
+}
+
+# ----------------------------------------------------------------------------
 # CHECK: C# (dotnet format if available -> warn)
 # ----------------------------------------------------------------------------
 qa_check_csharp() {
@@ -1345,8 +1418,13 @@ qa_main() {
   qa_check_shell
   qa_check_python
   qa_check_rust
+  qa_check_cpp
   qa_check_csharp
   qa_check_powershell
+
+  # Fleet policy on changed lines of the staged diff (Python >=3.14 floor +
+  # retired vigil-paradigm / renamed David-Martel/vigil-* URLs).
+  qa_check_fleet_policy
 
   # ast-grep: ONE batched scan over core/security/rust/csharp/powershell rules.
   # Rules self-gate by language via their `language:`/`files:` fields. Trio

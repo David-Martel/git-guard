@@ -429,6 +429,13 @@ qa_verify_materialized_tree() {
       return 2
     fi
   fi
+  # qa_gate.sh invokes fleet_policy.sh; a release that does must carry it.
+  if grep -q 'fleet_policy.sh' "$t/hooks/common/qa_gate.sh" 2>/dev/null; then
+    if [ ! -f "$t/hooks/common/fleet_policy.sh" ] || ! sh -n "$t/hooks/common/fleet_policy.sh"; then
+      echo 'git-guard install: VERIFY FAILED — qa_gate.sh needs hooks/common/fleet_policy.sh, which is missing or malformed.' >&2
+      return 2
+    fi
+  fi
   # Old releases have no framework dispatcher. A release that references it
   # must carry the helper before current can be changed, including re-use of
   # an existing materialized version directory.
