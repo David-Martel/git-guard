@@ -95,6 +95,27 @@ HYG_CLI="$(cd "$(dirname "$0")/../.." 2>/dev/null && pwd)/bin/git-guard"
 HYG_TMP=""
 HYG_LAST_BUNDLE=""
 HYG_CUSTODY_REPO=""
+HYG_TAB='	'
+HYG_NL='
+'
+HYG_CFG_LOADED=0
+HYG_CFG_MODE=""
+HYG_CFG_MAX_WT=""
+HYG_CFG_MAX_ST=""
+HYG_CFG_MAX_PR=""
+HYG_CFG_EXEMPT=""
+HYG_CFG_BASE_REF=""
+HYG_CFG_MIN_AGE=""
+HYG_CFG_REM_ARG=""
+HYG_CFG_HAS_REM_ARG=0
+HYG_CFG_REM_ARG_URL=""
+HYG_CFG_HAS_ORIGIN=0
+HYG_CFG_ORIGIN_URL=""
+HYG_WT_RAW=""
+HYG_WT_ALL=""
+HYG_USE_WT_CACHE=0
+HYG_COMMON_DIR=""
+HYG_TOPLEVEL=""
 # Policy refusal from pre-push. Distinct from 1/2 so that a crash (bash-as-sh
 # exits 1 on a `set -u` abort, dash exits 2) can never look like a refusal.
 HYG_REFUSE=77
@@ -117,10 +138,70 @@ hyg_tmpdir() {
   return 0
 }
 
+# hyg_load_config [REMOTE] — read hygiene.* and remote.*.url config in a single
+# git invocation for the current repo. Leaves HYG_CFG_LOADED=0 on failure so
+# helpers fall back to direct `git config --get`.
+hyg_load_config() {
+  HYG_CFG_LOADED=0
+  HYG_CFG_MODE=""
+  HYG_CFG_MAX_WT=""
+  HYG_CFG_MAX_ST=""
+  HYG_CFG_MAX_PR=""
+  HYG_CFG_EXEMPT=""
+  HYG_CFG_BASE_REF=""
+  HYG_CFG_MIN_AGE=""
+  HYG_CFG_REM_ARG="${1:-}"
+  HYG_CFG_HAS_REM_ARG=0
+  HYG_CFG_REM_ARG_URL=""
+  HYG_CFG_HAS_ORIGIN=0
+  HYG_CFG_ORIGIN_URL=""
+  [ -n "$HYG_TMP" ] || return 0
+  git config --get-regexp '^hygiene\.(mode|maxworktrees|maxstalebranches|maxopenprs|exemptlockprefix|baseref|drainminageminutes)$|^remote\.[^ ]+\.url$' > "$HYG_TMP/cfg" 2>/dev/null
+  case $? in 0|1) ;; *) return 0 ;; esac
+  while IFS= read -r _line; do
+    case "$_line" in
+      *' '*) _k="${_line%% *}"; _v="${_line#* }" ;;
+      *)     _k="$_line"; _v="" ;;
+    esac
+    case "$_k" in
+      hygiene.mode)               HYG_CFG_MODE="$_v" ;;
+      hygiene.maxworktrees)       HYG_CFG_MAX_WT="$_v" ;;
+      hygiene.maxstalebranches)   HYG_CFG_MAX_ST="$_v" ;;
+      hygiene.maxopenprs)         HYG_CFG_MAX_PR="$_v" ;;
+      hygiene.exemptlockprefix)   HYG_CFG_EXEMPT="${HYG_CFG_EXEMPT:+$HYG_CFG_EXEMPT$HYG_NL}$_v" ;;
+      hygiene.baseref)            HYG_CFG_BASE_REF="$_v" ;;
+      hygiene.drainminageminutes) HYG_CFG_MIN_AGE="$_v" ;;
+      remote.origin.url)          HYG_CFG_HAS_ORIGIN=1; HYG_CFG_ORIGIN_URL="$_v" ;;
+    esac
+    if [ -n "$HYG_CFG_REM_ARG" ] && [ "$_k" = "remote.$HYG_CFG_REM_ARG.url" ]; then
+      HYG_CFG_HAS_REM_ARG=1; HYG_CFG_REM_ARG_URL="$_v"
+    fi
+  done < "$HYG_TMP/cfg"
+  HYG_CFG_LOADED=1
+  return 0
+}
+
 # hyg_int KEY DEFAULT — an integer config value, or DEFAULT when unset/invalid.
 hyg_int() {
-  _raw="$(git config --get "$1" 2>/dev/null || true)"
+  _cached=0; _raw=""
+  if [ "$HYG_CFG_LOADED" = "1" ]; then
+    case "$1" in
+      hygiene.maxWorktrees)       _raw="$HYG_CFG_MAX_WT"; _cached=1 ;;
+      hygiene.maxStaleBranches)   _raw="$HYG_CFG_MAX_ST"; _cached=1 ;;
+      hygiene.maxOpenPRs)         _raw="$HYG_CFG_MAX_PR"; _cached=1 ;;
+      hygiene.drainMinAgeMinutes) _raw="$HYG_CFG_MIN_AGE"; _cached=1 ;;
+    esac
+  fi
+  if [ "$_cached" = "0" ]; then
+    _raw="$(git config --get "$1" 2>/dev/null || true)"
+  fi
   if [ -z "$_raw" ]; then printf '%s' "$2"; return 0; fi
+  # Fast path for plain non-negative decimal integers (no overflow, suffix, or hex).
+  case "$_raw" in
+    0) printf '0'; return 0 ;;
+    [1-9]|[1-9][0-9]|[1-9][0-9][0-9]|[1-9][0-9][0-9][0-9]|[1-9][0-9][0-9][0-9][0-9]|[1-9][0-9][0-9][0-9][0-9][0-9]|[1-9][0-9][0-9][0-9][0-9][0-9][0-9]|[1-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]|[1-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9])
+      printf '%s' "$_raw"; return 0 ;;
+  esac
   if _v="$(git config --int --get "$1" 2>/dev/null)"; then printf '%s' "$_v"; return 0; fi
   hyg_say "git-guard hygiene: $1='$_raw' is not an integer; using $2"
   printf '%s' "$2"
@@ -129,7 +210,10 @@ hyg_int() {
 # hyg_mode — off | warn | enforce (env beats config; unknown -> warn, loudly).
 hyg_mode() {
   _m="${GIT_GUARD_HYGIENE:-}"
-  [ -n "$_m" ] || _m="$(git config --get hygiene.mode 2>/dev/null || true)"
+  if [ -z "$_m" ]; then
+    if [ "$HYG_CFG_LOADED" = "1" ]; then _m="$HYG_CFG_MODE"
+    else _m="$(git config --get hygiene.mode 2>/dev/null || true)"; fi
+  fi
   [ -n "$_m" ] || _m=enforce
   case "$_m" in
     off|warn|enforce) printf '%s' "$_m" ;;
@@ -141,8 +225,17 @@ hyg_mode() {
 # hyg_remote — the remote to measure against: $1 if given, else origin, else
 # the first configured remote. Empty when the repo has none.
 hyg_remote() {
-  if [ -n "${1:-}" ] && git config --get "remote.$1.url" >/dev/null 2>&1; then printf '%s' "$1"; return; fi
-  if git config --get remote.origin.url >/dev/null 2>&1; then printf 'origin'; return; fi
+  if [ -n "${1:-}" ]; then
+    if [ "$HYG_CFG_LOADED" = "1" ] && [ "$1" = "$HYG_CFG_REM_ARG" ] && [ "$HYG_CFG_HAS_REM_ARG" = "1" ]; then
+      printf '%s' "$1"; return
+    fi
+    if git config --get "remote.$1.url" >/dev/null 2>&1; then printf '%s' "$1"; return; fi
+  fi
+  if [ "$HYG_CFG_LOADED" = "1" ]; then
+    if [ "$HYG_CFG_HAS_ORIGIN" = "1" ]; then printf 'origin'; return; fi
+  elif git config --get remote.origin.url >/dev/null 2>&1; then
+    printf 'origin'; return
+  fi
   git remote 2>/dev/null | head -n1
 }
 
@@ -155,7 +248,8 @@ hyg_base() {
     _b="$(git symbolic-ref -q "refs/remotes/$1/HEAD" 2>/dev/null || true)"
   fi
   if [ -z "$_b" ]; then
-    _b="$(git config --get hygiene.baseRef 2>/dev/null || true)"
+    if [ "$HYG_CFG_LOADED" = "1" ]; then _b="$HYG_CFG_BASE_REF"
+    else _b="$(git config --get hygiene.baseRef 2>/dev/null || true)"; fi
     [ -n "$_b" ] && ! git rev-parse -q --verify "$_b^{commit}" >/dev/null 2>&1 && _b=""
   fi
   if [ -z "$_b" ] && [ -n "${1:-}" ]; then
@@ -166,14 +260,15 @@ hyg_base() {
   printf '%s' "$_b"
 }
 
-# hyg_ref_remote REF — the configured remote whose remote-tracking refs hold
-# REF (refs/remotes/<remote>/...), after resolving a short name such as
-# origin/main to its full name. Remote names may contain a slash (lab/integ),
-# so the longest `git remote` name that prefixes the ref wins. Empty when REF
-# is not a remote-tracking ref of a configured remote (a local branch, a tag,
-# a commit, an unknown name).
+# hyg_ref_remote REF [--resolved] — the configured remote whose remote-tracking
+# refs hold REF (refs/remotes/<remote>/...), after resolving a short name such
+# as origin/main to its full name (unless --resolved says REF is already full).
+# Remote names may contain a slash (lab/integ), so the longest `git remote`
+# name that prefixes the ref wins. Empty when REF is not a remote-tracking ref
+# of a configured remote (a local branch, a tag, a commit, an unknown name).
 hyg_ref_remote() {
-  _rf="$(git rev-parse --symbolic-full-name "${1:-}" 2>/dev/null)" || _rf=""
+  if [ "${2:-}" = "--resolved" ]; then _rf="${1:-}"
+  else _rf="$(git rev-parse --symbolic-full-name "${1:-}" 2>/dev/null)" || _rf=""; fi
   case "$_rf" in refs/remotes/?*) ;; *) return 0 ;; esac
   git remote 2>/dev/null | awk -v r="${_rf#refs/remotes/}" '
     index(r, $0 "/") == 1 && length($0) > length(best) { best = $0 }
@@ -185,11 +280,14 @@ hyg_ref_remote() {
 # hygiene.baseRef) is resolved first, and the remote's own name is stripped
 # whole, so refs/remotes/lab/integ/main -> main.
 hyg_base_name() {
-  _bn="$(git rev-parse --symbolic-full-name "${1:-}" 2>/dev/null)" || _bn=""
-  [ -n "$_bn" ] || _bn="${1:-}"
+  [ -n "${1:-}" ] || return 0
+  _bn="$(git rev-parse --symbolic-full-name "$1" 2>/dev/null)" || _bn=""
+  _bn_res=1
+  if [ -z "$_bn" ]; then _bn="$1"; _bn_res=0; fi
   case "$_bn" in
     refs/remotes/*/*)
-      _bnr="$(hyg_ref_remote "$_bn")"
+      if [ "$_bn_res" = "1" ]; then _bnr="$(hyg_ref_remote "$_bn" --resolved)"
+      else _bnr="$(hyg_ref_remote "$_bn")"; fi
       if [ -n "$_bnr" ]; then printf '%s' "${_bn#"refs/remotes/$_bnr/"}"
       else _n="${_bn#refs/remotes/}"; printf '%s' "${_n#*/}"; fi ;;
     refs/heads/*) printf '%s' "${_bn#refs/heads/}" ;;
@@ -204,8 +302,19 @@ hyg_base_name() {
 # branch name). state: live | exempt | prunable. Exempt = locked with a reason
 # starting with one of hygiene.exemptLockPrefix.
 hyg_worktrees() {
-  _prefixes="$(git config --get-all hygiene.exemptLockPrefix 2>/dev/null || true)"
-  git worktree list --porcelain 2>/dev/null | awk -v prefixes="$_prefixes" '
+  if [ "$HYG_CFG_LOADED" = "1" ]; then _prefixes="$HYG_CFG_EXEMPT"
+  else _prefixes="$(git config --get-all hygiene.exemptLockPrefix 2>/dev/null || true)"; fi
+  if [ "$HYG_USE_WT_CACHE" = "1" ] && [ -n "$HYG_WT_RAW" ]; then
+    _wt_in="$HYG_WT_RAW"
+  else
+    _wt_in="$(git worktree list --porcelain 2>/dev/null || true)"
+  fi
+  # Fast path: only the primary worktree exists (no second "worktree " stanza).
+  case "$_wt_in" in
+    *"$HYG_NL""worktree "*) ;;
+    *) return 0 ;;
+  esac
+  printf '%s\n' "$_wt_in" | awk -v prefixes="$_prefixes" '
     function dash(s) { return (s == "" ? "-" : s) }
     function flush() {
       if (path != "" && n > 1) {
@@ -247,18 +356,33 @@ hyg_worktrees() {
 # cannot be read: callers must then treat every branch as in use. A state
 # file that does not exist means that operation is not in progress.
 hyg_in_use() {
-  # On failure, run it once more to show git's own error: without it the
-  # refusal cannot be told apart from a permission problem (a broken
-  # GIT_CONFIG_COUNT/KEY/VALUE environment fails every git command this way).
-  _iu_wl="$(git worktree list --porcelain 2>/dev/null)" || {
-    hyg_say "git-guard hygiene: git worktree list failed"
-    git worktree list --porcelain 2>&1 >/dev/null | sed 's/^/  git: /' >&2
-    return 1
-  }
-  [ -n "$_iu_wl" ] || { hyg_say "git-guard hygiene: git worktree list printed nothing"; return 1; }
-  printf '%s\n' "$_iu_wl" | sed -n 's|^branch refs/heads/||p'
-  _iu_cd="$(git rev-parse --git-common-dir 2>/dev/null)" || { hyg_say "git-guard hygiene: cannot find the common git dir"; return 1; }
-  _iu_cd="$(cd "$_iu_cd" 2>/dev/null && pwd -P)" || { hyg_say "git-guard hygiene: cannot enter the common git dir $_iu_cd"; return 1; }
+  if [ "$HYG_USE_WT_CACHE" = "1" ] && [ -n "$HYG_WT_RAW" ]; then
+    _iu_wl="$HYG_WT_RAW"
+  else
+    # On failure, run it once more to show git's own error: without it the
+    # refusal cannot be told apart from a permission problem (a broken
+    # GIT_CONFIG_COUNT/KEY/VALUE environment fails every git command this way).
+    _iu_wl="$(git worktree list --porcelain 2>/dev/null)" || {
+      hyg_say "git-guard hygiene: git worktree list failed"
+      git worktree list --porcelain 2>&1 >/dev/null | sed 's/^/  git: /' >&2
+      return 1
+    }
+    [ -n "$_iu_wl" ] || { hyg_say "git-guard hygiene: git worktree list printed nothing"; return 1; }
+  fi
+  if [ -n "$HYG_TMP" ]; then
+    printf '%s\n' "$_iu_wl" > "$HYG_TMP/iu-wl"
+    while IFS= read -r _iu_l; do
+      case "$_iu_l" in "branch refs/heads/"*) printf '%s\n' "${_iu_l#branch refs/heads/}" ;; esac
+    done < "$HYG_TMP/iu-wl"
+  else
+    printf '%s\n' "$_iu_wl" | sed -n 's|^branch refs/heads/||p'
+  fi
+  if [ "$HYG_USE_WT_CACHE" = "1" ] && [ -n "$HYG_COMMON_DIR" ]; then
+    _iu_cd="$HYG_COMMON_DIR"
+  else
+    _iu_cd="$(git rev-parse --git-common-dir 2>/dev/null)" || { hyg_say "git-guard hygiene: cannot find the common git dir"; return 1; }
+    _iu_cd="$(cd "$_iu_cd" 2>/dev/null && pwd -P)" || { hyg_say "git-guard hygiene: cannot enter the common git dir $_iu_cd"; return 1; }
+  fi
   # An unlistable (a-r) or unsearchable (a-x) worktrees dir would hide every
   # linked worktree from the loop below, and from `worktree list` too.
   if [ -e "$_iu_cd/worktrees" ]; then
@@ -315,24 +439,36 @@ hyg_iu_dir() {
 hyg_stale() {
   _base="${1:-}"
   [ -n "$HYG_TMP" ] || return 0
+  git for-each-ref --format="%(refname:short)${HYG_TAB}%(upstream:track)" refs/heads/ > "$HYG_TMP/heads" 2>/dev/null || :
+  [ -s "$HYG_TMP/heads" ] || return 0
+  # Fast path: when every local branch is main, master, or preserve/*, none
+  # can be stale — skip hyg_in_use, for-each-ref --merged, and hyg_base_name.
+  _has_cand=0
+  while IFS= read -r _hline; do
+    _hb="${_hline%%"$HYG_TAB"*}"
+    case "$_hb" in
+      ''|main|master|preserve/*) continue ;;
+      *) _has_cand=1; break ;;
+    esac
+  done < "$HYG_TMP/heads"
+  [ "$_has_cand" = "1" ] || return 0
   # A failed scan only affects the count here; hyg_delete_branch re-reads it.
   hyg_in_use > "$HYG_TMP/checked-out" 2>/dev/null || :
   : > "$HYG_TMP/merged"
   if [ -n "$_base" ]; then
     git for-each-ref --merged "$_base" --format='%(refname:short)' refs/heads/ > "$HYG_TMP/merged" 2>/dev/null || :
   fi
-  git for-each-ref --format='%(refname:short)	%(upstream:track)' refs/heads/ 2>/dev/null |
-    awk -F '\t' -v co="$HYG_TMP/checked-out" -v mf="$HYG_TMP/merged" -v bname="$(hyg_base_name "$_base")" '
-      BEGIN {
-        while ((getline l < co) > 0) skip[l] = 1
-        while ((getline l < mf) > 0) merged[l] = 1
-      }
-      {
-        b = $1
-        if (b == "main" || b == "master" || b == bname || index(b, "preserve/") == 1 || (b in skip)) next
-        if (b in merged) printf "merged\t%s\n", b
-        else if ($2 == "[gone]") printf "gone\t%s\n", b
-      }'
+  awk -F '\t' -v co="$HYG_TMP/checked-out" -v mf="$HYG_TMP/merged" -v bname="$(hyg_base_name "$_base")" '
+    BEGIN {
+      while ((getline l < co) > 0) skip[l] = 1
+      while ((getline l < mf) > 0) merged[l] = 1
+    }
+    {
+      b = $1
+      if (b == "main" || b == "master" || b == bname || index(b, "preserve/") == 1 || (b in skip)) next
+      if (b in merged) printf "merged\t%s\n", b
+      else if ($2 == "[gone]") printf "gone\t%s\n", b
+    }' "$HYG_TMP/heads"
 }
 
 # hyg_gh_slug URL — owner/repo for a github.com URL, else empty.
@@ -362,21 +498,76 @@ hyg_open_prs() {
   printf '%s' "$_n"
 }
 
-# hyg_measure REMOTE URL WITH_PRS — sets HYG_WT_N HYG_WT_LIST HYG_ST_N
-# HYG_ST_LIST HYG_PR_N HYG_BASE HYG_OVER (space-separated exceeded keys).
+# hyg_measure REMOTE URL WITH_PRS — sets HYG_WT_N HYG_WT_LIST HYG_WT_ALL
+# HYG_ST_N HYG_ST_LIST HYG_PR_N HYG_BASE HYG_OVER (space-separated exceeded keys).
 hyg_measure() {
   hyg_tmpdir
+  hyg_load_config "${1:-}"
+  HYG_COMMON_DIR=""
+  HYG_TOPLEVEL=""
+  if _rp="$(git rev-parse --git-common-dir --show-toplevel 2>/dev/null)" && [ -n "$_rp" ]; then
+    _rp_cd="${_rp%%"$HYG_NL"*}"
+    _rp_tl="${_rp#*"$HYG_NL"}"
+    if [ "$_rp_cd" != "$_rp" ]; then
+      HYG_COMMON_DIR="$(cd "$_rp_cd" 2>/dev/null && pwd -P)" || HYG_COMMON_DIR=""
+      HYG_TOPLEVEL="$_rp_tl"
+    fi
+  else
+    _rp_cd="$(git rev-parse --git-common-dir 2>/dev/null || true)"
+    [ -n "$_rp_cd" ] && { HYG_COMMON_DIR="$(cd "$_rp_cd" 2>/dev/null && pwd -P)" || HYG_COMMON_DIR=""; }
+  fi
+  HYG_WT_RAW=""
+  HYG_WT_ALL=""
+  HYG_USE_WT_CACHE=0
+  if _wt_raw="$(git worktree list --porcelain 2>/dev/null)" && [ -n "$_wt_raw" ]; then
+    HYG_WT_RAW="$_wt_raw"
+    HYG_USE_WT_CACHE=1
+  fi
   _remote="$(hyg_remote "${1:-}")"
   _url="${2:-}"
-  [ -n "$_url" ] || { [ -n "$_remote" ] && _url="$(git config --get "remote.$_remote.url" 2>/dev/null || true)"; }
+  if [ -z "$_url" ] && [ -n "$_remote" ]; then
+    if [ "$HYG_CFG_LOADED" = "1" ] && [ "$_remote" = "origin" ] && [ "$HYG_CFG_HAS_ORIGIN" = "1" ]; then
+      _url="$HYG_CFG_ORIGIN_URL"
+    elif [ "$HYG_CFG_LOADED" = "1" ] && [ "$_remote" = "$HYG_CFG_REM_ARG" ] && [ "$HYG_CFG_HAS_REM_ARG" = "1" ]; then
+      _url="$HYG_CFG_REM_ARG_URL"
+    else
+      _url="$(git config --get "remote.$_remote.url" 2>/dev/null || true)"
+    fi
+  fi
   HYG_MAX_WT="$(hyg_int hygiene.maxWorktrees "$HYG_DEFAULT_MAX_WORKTREES")"
   HYG_MAX_ST="$(hyg_int hygiene.maxStaleBranches "$HYG_DEFAULT_MAX_STALE")"
   HYG_MAX_PR="$(hyg_int hygiene.maxOpenPRs 0)"
   HYG_BASE="$(hyg_base "$_remote")"
-  HYG_WT_LIST="$(hyg_worktrees | awk -F '\t' '$1 == "live"')"
-  HYG_WT_N="$(printf '%s' "$HYG_WT_LIST" | grep -c . || true)"
+  HYG_WT_ALL="$(hyg_worktrees)"
+  HYG_WT_LIST=""
+  HYG_WT_N=0
+  if [ -n "$HYG_WT_ALL" ]; then
+    if [ -n "$HYG_TMP" ]; then
+      printf '%s\n' "$HYG_WT_ALL" > "$HYG_TMP/wt-all"
+      while IFS= read -r _wl; do
+        case "$_wl" in
+          "live${HYG_TAB}"*)
+            HYG_WT_LIST="${HYG_WT_LIST:+$HYG_WT_LIST$HYG_NL}$_wl"
+            HYG_WT_N=$((HYG_WT_N + 1)) ;;
+        esac
+      done < "$HYG_TMP/wt-all"
+    else
+      HYG_WT_LIST="$(printf '%s\n' "$HYG_WT_ALL" | awk -F '\t' '$1 == "live"')"
+      HYG_WT_N="$(printf '%s' "$HYG_WT_LIST" | grep -c . || true)"
+    fi
+  fi
   HYG_ST_LIST="$(hyg_stale "$HYG_BASE")"
-  HYG_ST_N="$(printf '%s' "$HYG_ST_LIST" | grep -c . || true)"
+  HYG_ST_N=0
+  if [ -n "$HYG_ST_LIST" ]; then
+    if [ -n "$HYG_TMP" ]; then
+      printf '%s\n' "$HYG_ST_LIST" > "$HYG_TMP/st-list"
+      while IFS= read -r _sl; do
+        [ -n "$_sl" ] && HYG_ST_N=$((HYG_ST_N + 1))
+      done < "$HYG_TMP/st-list"
+    else
+      HYG_ST_N="$(printf '%s' "$HYG_ST_LIST" | grep -c . || true)"
+    fi
+  fi
   HYG_PR_N=""
   if [ "${3:-0}" = "1" ] && [ "$HYG_MAX_PR" -gt 0 ]; then HYG_PR_N="$(hyg_open_prs "$_url")"; fi
   HYG_OVER=""
@@ -480,15 +671,23 @@ hyg_post_checkout() {
 hyg_report() {
   hyg_measure "" "" 1
   _pr_limit="$HYG_MAX_PR"; [ "$_pr_limit" -gt 0 ] || _pr_limit="off"
-  echo "git-guard hygiene report: $(git rev-parse --show-toplevel 2>/dev/null)"
+  _top="$HYG_TOPLEVEL"
+  [ -n "$_top" ] || _top="$(git rev-parse --show-toplevel 2>/dev/null || true)"
+  echo "git-guard hygiene report: $_top"
   echo "  mode:              $(hyg_mode)"
   echo "  base ref:          ${HYG_BASE:-<unknown: merged test skipped>} (as of the last fetch)"
   echo "  linked worktrees:  $HYG_WT_N (limit hygiene.maxWorktrees=$HYG_MAX_WT)"
-  printf '%s\n' "$HYG_WT_LIST" | awk -F '\t' 'NF { printf "    %s  (%s%s)\n", $2, ($3 == "-" ? "detached" : $3), ($5 == "-" ? "" : ", locked: " $5) }'
-  hyg_worktrees | awk -F '\t' '$1 == "exempt" { printf "    [exempt] %s  (locked: %s)\n", $2, $5 }
-                                $1 == "prunable" { printf "    [prunable] %s  (registration only; confirm the path is really gone, then: git worktree prune)\n", $2 }'
+  if [ -n "$HYG_WT_LIST" ]; then
+    printf '%s\n' "$HYG_WT_LIST" | awk -F '\t' 'NF { printf "    %s  (%s%s)\n", $2, ($3 == "-" ? "detached" : $3), ($5 == "-" ? "" : ", locked: " $5) }'
+  fi
+  if [ -n "$HYG_WT_ALL" ]; then
+    printf '%s\n' "$HYG_WT_ALL" | awk -F '\t' '$1 == "exempt" { printf "    [exempt] %s  (locked: %s)\n", $2, $5 }
+                                               $1 == "prunable" { printf "    [prunable] %s  (registration only; confirm the path is really gone, then: git worktree prune)\n", $2 }'
+  fi
   echo "  stale branches:    $HYG_ST_N (limit hygiene.maxStaleBranches=$HYG_MAX_ST)"
-  printf '%s\n' "$HYG_ST_LIST" | awk -F '\t' 'NF { printf "    %s  (%s)\n", $2, $1 }'
+  if [ -n "$HYG_ST_LIST" ]; then
+    printf '%s\n' "$HYG_ST_LIST" | awk -F '\t' 'NF { printf "    %s  (%s)\n", $2, $1 }'
+  fi
   echo "  open PRs:          ${HYG_PR_N:-<not measured>} (limit hygiene.maxOpenPRs=$_pr_limit)"
   if [ -n "$HYG_OVER" ]; then echo "  OVER LIMIT:       $HYG_OVER"; echo "  next: git fetch --prune && sh $HYG_CLI hygiene drain --dry-run"
   else echo "  within limits"; fi
@@ -513,22 +712,28 @@ hyg_integrated() {
   if git merge-base --is-ancestor "$_tip" "$_base" 2>/dev/null; then printf 'ancestor'; return 0; fi
   _cherry="$(git cherry "$_base" "$_tip" 2>/dev/null)" || return 0
   if [ -n "$_cherry" ] && ! printf '%s\n' "$_cherry" | grep -q '^+'; then printf 'patch-equivalent'; return 0; fi
-  # Squash merge: compare each touched path's full tree entry, including mode,
-  # type and object ID. Empty on both sides means absent on both sides. Use
-  # literal root-relative paths to keep globs and spaces inert. A C-quoted
-  # path (control characters, quotes, backslashes) leaves integration unproven.
+  # Squash merge: compare every touched path's full tree entry (existence,
+  # mode, type and object ID) between TIP and BASE in O(1) git invocations.
+  # Plumbing diff-tree ignores diff.external/diff.relative and with -r -t
+  # --no-renames --ignore-submodules=none emits every differing leaf or tree
+  # entry (including executable-bit-only, symlink/file, submodule, and
+  # file/directory replacements). Any C-quoted path (control characters,
+  # quotes, backslashes) leaves integration unproven.
   [ -n "$HYG_TMP" ] || return 0
   _mb="$(git merge-base "$_tip" "$_base" 2>/dev/null)" || return 0
-  git -c core.quotePath=false diff --no-relative --name-only "$_mb" "$_tip" > "$HYG_TMP/touched" 2>/dev/null || return 0
+  git -c core.quotePath=false diff-tree -r --no-commit-id --name-only --no-renames --ignore-submodules=none "$_mb" "$_tip" > "$HYG_TMP/touched" 2>/dev/null || return 0
   [ -s "$HYG_TMP/touched" ] || return 0
-  _eq=1
-  while IFS= read -r _f; do
-    case "$_f" in \"*) _eq=0; break ;; esac
-    _a="$(git --literal-pathspecs ls-tree --full-tree "$_tip" -- "$_f" 2>/dev/null)" || return 0
-    _c="$(git --literal-pathspecs ls-tree --full-tree "$_base" -- "$_f" 2>/dev/null)" || return 0
-    [ "$_a" = "$_c" ] || { _eq=0; break; }
-  done < "$HYG_TMP/touched"
-  [ "$_eq" = "1" ] && printf 'content-equivalent'
+  git -c core.quotePath=false diff-tree -r -t --no-commit-id --name-only --no-renames --ignore-submodules=none "$_tip" "$_base" > "$HYG_TMP/tip-base-diff" 2>/dev/null || return 0
+  if awk '
+    NR == FNR {
+      if (substr($0, 1, 1) == "\"") exit 1
+      touched[$0] = 1
+      next
+    }
+    ($0 in touched) { exit 1 }
+  ' "$HYG_TMP/touched" "$HYG_TMP/tip-base-diff"; then
+    printf 'content-equivalent'
+  fi
   return 0
 }
 
@@ -633,6 +838,8 @@ hyg_delete_branch() {
   # use of the branch right before deleting (hyg_in_use, which also covers
   # the primary and locked or offline worktrees). Failed inspection retains it.
   [ -n "$HYG_TMP" ] || return 1
+  # Never reuse cached worktree state in the final pre-delete TOCTOU check.
+  HYG_USE_WT_CACHE=0
   hyg_in_use > "$HYG_TMP/in-use" 2>/dev/null || return 1
   if grep -Fqx -- "$1" "$HYG_TMP/in-use"; then
     hyg_say "git-guard hygiene: branch $1 kept (checked out, rebasing or bisecting in a worktree)"
@@ -810,14 +1017,26 @@ hyg_drain() {
   _min_age="$(hyg_int hygiene.drainMinAgeMinutes "$HYG_DEFAULT_MIN_AGE")"
   # A repository's own config must not shorten the unattended age guard.
   if [ "$_unatt" = "1" ] && [ "$_min_age" -lt "$HYG_DEFAULT_MIN_AGE" ]; then _min_age="$HYG_DEFAULT_MIN_AGE"; fi
-  _cdir="$(git rev-parse --git-common-dir 2>/dev/null)" && _cdir="$(cd "$_cdir" 2>/dev/null && pwd -P)" || _cdir=""
+  _cdir="$HYG_COMMON_DIR"
+  if [ -z "$_cdir" ]; then
+    _cdir="$(git rev-parse --git-common-dir 2>/dev/null)" && _cdir="$(cd "$_cdir" 2>/dev/null && pwd -P)" || _cdir=""
+  fi
   HYG_CUSTODY_REPO="$(cd "$_cdir/.." 2>/dev/null && pwd -P)"
   hyg_test_pause start
-  echo "git-guard hygiene drain ($([ "$_apply" = "1" ] && echo apply || echo dry-run)$([ "$_unatt" = "1" ] && echo ", unattended")): $(git rev-parse --show-toplevel 2>/dev/null)"
+  [ -z "${GIT_GUARD_HYGIENE_TEST_HOOK:-}" ] || HYG_USE_WT_CACHE=0
+  _top="$HYG_TOPLEVEL"
+  [ -n "$_top" ] || _top="$(git rev-parse --show-toplevel 2>/dev/null || true)"
+  echo "git-guard hygiene drain ($([ "$_apply" = "1" ] && echo apply || echo dry-run)$([ "$_unatt" = "1" ] && echo ", unattended")): $_top"
   echo "  (merge state is judged from refs as of the last fetch; run git fetch --prune first)"
   [ -n "$HYG_BASE" ] || echo "  base ref unknown (no <remote>/HEAD, no hygiene.baseRef): nothing is provably merged; skipping."
 
-  hyg_worktrees > "$HYG_TMP/worktrees" 2>/dev/null || :
+  if [ "$HYG_USE_WT_CACHE" = "1" ]; then
+    if [ -n "$HYG_WT_ALL" ]; then printf '%s\n' "$HYG_WT_ALL" > "$HYG_TMP/worktrees"
+    else : > "$HYG_TMP/worktrees"; fi
+  else
+    hyg_worktrees > "$HYG_TMP/worktrees" 2>/dev/null || :
+  fi
+  _wt_removed=0
   while IFS='	' read -r _st _path _br _head _reason; do
     [ "$_br" = "-" ] && _br=""
     [ "$_head" = "-" ] && _head=""
@@ -912,6 +1131,8 @@ hyg_drain() {
     if ! git worktree remove "$_path" >/dev/null 2>&1; then
       echo "  keep   $_path  (git worktree remove refused)"; continue
     fi
+    _wt_removed=1
+    HYG_USE_WT_CACHE=0; HYG_WT_RAW=""; HYG_WT_ALL=""
     echo "  removed $_path  (${_br:-detached}, $_how$_who)${_bundle:+; bundle: $_bundle}"
     hyg_drain_record worktree "$_path" "$_br" "$_head" "$_how" "$_bundle" "$_agent" "$_cust"
     if [ -n "$_br" ]; then
@@ -923,8 +1144,14 @@ hyg_drain() {
     fi
   done < "$HYG_TMP/worktrees"
 
-  # Stale branches (re-measured: worktree removal above may have freed some).
-  hyg_stale "$HYG_BASE" > "$HYG_TMP/stale" 2>/dev/null || :
+  # Stale branches (re-measured when worktree removal above may have freed some).
+  if [ "$_wt_removed" = "0" ] && [ "$HYG_USE_WT_CACHE" = "1" ]; then
+    if [ -n "$HYG_ST_LIST" ]; then printf '%s\n' "$HYG_ST_LIST" > "$HYG_TMP/stale"
+    else : > "$HYG_TMP/stale"; fi
+  else
+    HYG_USE_WT_CACHE=0
+    hyg_stale "$HYG_BASE" > "$HYG_TMP/stale" 2>/dev/null || :
+  fi
   while IFS='	' read -r _why _br; do
     [ -n "$_br" ] || continue
     _tip="$(git rev-parse -q --verify "refs/heads/$_br")" || continue
@@ -1311,7 +1538,7 @@ hyg_sync_repo() {
       printf '%s\t%s\n' "$_r" no-url >> "$HYG_TMP/fetched"; continue
     fi
     hyg_sync_bounded "$_to" git -C "$1" -c gc.auto=0 fetch --prune --quiet "$_r" </dev/null >/dev/null 2>&1
-    case $? in 0) _res=ok ;; 124) _res=timeout ;; *) _res=failed ;; esac
+    case $? in 0) _res=ok ;; 124) _res="timeout" ;; *) _res=failed ;; esac
     printf '%s\t%s\n' "$_r" "$_res" >> "$HYG_TMP/fetched"
     printf 'F\t%s\t%s\t%s\n' "$1" "$_r" "$_res" >> "$HYG_SYNC_REC"
     [ "$_res" = "ok" ] || hyg_say "git-guard sync: fetch $_res $1 ($_r)"
