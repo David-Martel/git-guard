@@ -202,7 +202,7 @@ unchecked (WARN).
 | Check | Trigger (staged files) | Tool | Default | Notes |
 |---|---|---|---|---|
 | secret-scan | added lines (any file) | `secret_scan.sh` | **BLOCK** | MVC; added-lines-only |
-| nul-cleanup | always | bundled Rust inventory / physical shell scan | **BLOCK** | owned regular single-link zero-byte removal only; directories, symlinks and nonempty/ambiguous matches are preserved, and block only when tracked or staged; untracked/ignored content, unreadable subtrees and toolchain failures warn; a crashed candidate worker blocks only when a reserved path is tracked or staged; audit-only under Git Bash/MSYS/Cygwin; skipped for a `/` or `$HOME` work tree |
+| nul-cleanup | always | bundled Rust inventory / physical shell scan; Git-visible listing where audit-only | **BLOCK** | owned regular single-link zero-byte removal only; directories, symlinks and nonempty/ambiguous matches are preserved, and block only when tracked or staged; untracked/ignored content, unreadable subtrees and toolchain failures warn; a crashed candidate worker blocks only when a reserved path is tracked or staged; audit-only under Git Bash/MSYS/Cygwin; skipped for a `/` or `$HOME` work tree |
 | ast-grep trio | `*.rs` | `sg` (batched) | **BLOCK** | avoid-static-mut, no-glob-reexport, unsafe-with-panic |
 | ast-grep panic-set | `*.rs` | `sg` | **WARN** | unwrap/panic/unchecked…; `astgrep_panics=block` blocks unconditional panics, `strict` blocks the whole set |
 | ast-grep other | source files | `sg` | **WARN** | core/security/csharp/powershell rules |
@@ -262,6 +262,18 @@ instead of a generic "mypy type errors." (tests/38-python-worktree-env.t.sh).
 
 Reserved-path hygiene traverses the full eligible metadata tree, not only a
 staged-file delta. Its availability and cost therefore depend on that tree.
+Where it is audit-only (Git Bash/MSYS/Cygwin) it lists the paths Git can see
+instead: tracked and staged paths plus untracked paths that are not ignored,
+narrowed by glob pathspecs to names that start like a reserved name. Only an
+indexed path can block, and every indexed path is in that listing, so the
+blocking result is the walk's (tests/46-reserved-path-visible.t.sh compares
+both). What the listing drops is warnings: about ignored or globally excluded
+paths and about empty reserved directories. Deletion platforms keep the walk,
+because removing zero-byte files from ignored output is part of their cleanup.
+A listing that fails falls back to the walk with `WARN_VISIBLE_INVENTORY`;
+`GIT_GUARD_NUL_SCAN=walk` forces the walk. On dtm-p1gen9 the walk took about
+20 s per commit in a 339k-entry checkout (275k entries in ignored `logs/`);
+the listing took under a second.
 Reserved-name directories/symlinks and nonempty matches are preserved. They
 block only when the path is tracked or staged (`git ls-files -z` over the
 index, which honours a partial commit's `GIT_INDEX_FILE`); untracked and

@@ -1,6 +1,9 @@
 #!/bin/sh
 # Reserved-path hygiene: one physical candidate walk of the active Git worktree
 # (the POSIX path adds one physical pre-pass that only lists nested Git scopes).
+# Audit-only platforms (Git Bash, MSYS, Cygwin) skip the walk: they list what
+# Git can see instead (see "Git-visible inventory" below), and fall back to the
+# walk only if that listing fails. GIT_GUARD_NUL_SCAN=walk forces the walk.
 # Only owned, regular, single-link, zero-byte files may be removed. Foreign Git
 # trees, metadata, symlinks, nonempty files and ambiguous changes are preserved.
 # Candidate paths travel as find -exec arguments, never newline-delimited shell
@@ -134,6 +137,75 @@ if [ "${1:-}" = --index-reserved ]; then
     exit 0
 fi
 
+# Internal, read-only: turn Git-listed paths (relative to $2, the root) into
+# the candidates the physical walk would dispatch, NUL-terminated on stdout.
+# Each component is checked in walk order with the walk's own predicates: the
+# walk never reaches a missing path or descends past a symlink or a file; it
+# prunes the Git directories silently and reports worktree containers and
+# nested scopes as PRESERVED_SCOPE; it dispatches every reserved-named entry,
+# directories included. Git lists files, so a reserved directory is found
+# through the paths below it. Duplicates are removed by the caller.
+if [ "${1:-}" = --visible-candidates ]; then
+    [ "$#" -ge 2 ] || exit 2
+    root=$2
+    shift 2
+    last_scope=
+    previous=
+    for visible do
+        # An untracked nested repository is listed once, as "dir/".
+        visible=${visible%/}
+        # Unmerged entries are listed once per stage.
+        [ "$visible" != "$previous" ] || continue
+        previous=$visible
+        # String pass first: only components up to the last reserved one can
+        # yield a candidate, and the pathspec superset (config, console, ...)
+        # usually has none. Each file test below costs a stat, which is slow
+        # under MSYS, so a path with no reserved component costs none.
+        rest=$visible
+        depth=0
+        last_reserved=0
+        while [ -n "$rest" ]; do
+            depth=$((depth + 1))
+            reserved_leaf "${rest%%/*}" && last_reserved=$depth
+            case "$rest" in */*) rest=${rest#*/} ;; *) rest= ;; esac
+        done
+        [ "$last_reserved" -gt 0 ] || continue
+        prefix=$root
+        rest=$visible
+        depth=0
+        while [ -n "$rest" ] && [ "$depth" -lt "$last_reserved" ]; do
+            depth=$((depth + 1))
+            component=${rest%%/*}
+            case "$rest" in */*) rest=${rest#*/} ;; *) rest= ;; esac
+            prefix=$prefix/$component
+            [ -e "$prefix" ] || [ -L "$prefix" ] || break
+            [ "$component" != .git ] || break
+            [ "$prefix" != "$GG_NUL_GIT_DIR" ] && [ "$prefix" != "$GG_NUL_GIT_COMMON" ] || break
+            if [ -d "$prefix" ] && [ ! -L "$prefix" ]; then
+                case "$component" in
+                    worktrees|.worktrees) scoped=true ;;
+                    *)
+                        if [ -e "$prefix/.git" ] || [ -L "$prefix/.git" ] ||
+                            { [ -f "$prefix/HEAD" ] && [ -d "$prefix/objects" ] && [ -d "$prefix/refs" ]; }; then
+                            scoped=true
+                        else
+                            scoped=false
+                        fi
+                        ;;
+                esac
+                if [ "$scoped" = true ]; then
+                    [ "$prefix" = "$last_scope" ] || printf 'PRESERVED_SCOPE: %s\n' "$prefix" >&2
+                    last_scope=$prefix
+                    break
+                fi
+            fi
+            if reserved_leaf "$component"; then printf '%s\000' "$prefix" || exit 1; fi
+            [ -d "$prefix" ] && [ ! -L "$prefix" ] || break
+        done
+    done
+    exit 0
+fi
+
 # Internal, read-only: print the argument vector prune_words builds for a
 # pattern file, one argument per line. Used only by tests (round trip/timing).
 if [ "${1:-}" = --prune-args ]; then
@@ -254,13 +326,48 @@ fi
 scratch=$captured
 failure_marker=$scratch/failed
 self=$(cd "$(dirname "$0")" && pwd -P)/$(basename "$0")
+# Git-visible inventory (audit-only platforms). Only an indexed path can reach
+# a commit, so only an indexed path can block, and `ls-files --cached` lists
+# every one of them, including a partial commit's GIT_INDEX_FILE. `--others
+# --exclude-standard` adds the untracked paths that `git add` could stage. The
+# walk adds nothing that can block: ignored content and empty directories can
+# only be reported, and on these platforms nothing is ever removed. Walking
+# them cost 20 s per commit in a 339k-entry checkout whose ignored logs/ held
+# 275k entries; this listing takes under a second there. Deletion platforms
+# keep the walk, because removing zero-byte litter from ignored output is part
+# of their cleanup. The glob pathspecs only narrow the listing to paths with a
+# component that starts like a reserved name (the walk's -iname superset);
+# --visible-candidates and the worker apply the exact checks. Any failure here
+# falls back to the walk below, loudly.
+inventory_visible=false
+if [ "$GG_NUL_AUDIT_ONLY" != 0 ] && [ "${GIT_GUARD_NUL_SCAN:-auto}" != walk ]; then
+    # shellcheck disable=SC2016  # $null is a literal reserved name
+    set -- '$null' nul con prn aux 'com[1-9]' 'lpt[1-9]'
+    for reserved_prefix do
+        set -- "$@" ":(top,glob,icase)**/$reserved_prefix*" ":(top,glob,icase)**/$reserved_prefix*/**"
+    done
+    shift 7
+    if git ls-files -z --full-name --cached --others --exclude-standard -- "$@" \
+            > "$scratch/visible" 2> "$scratch/visible.err" &&
+        { [ ! -s "$scratch/visible" ] ||
+            xargs -0 sh "$self" --visible-candidates "$root" < "$scratch/visible" > "$scratch/visible.candidates"; } &&
+        { [ ! -s "$scratch/visible" ] ||
+            LC_ALL=C sort -zu "$scratch/visible.candidates" > "$scratch/candidates"; }; then
+        inventory_visible=true
+    else
+        cat "$scratch/visible.err" >&2
+        rm -f -- "$scratch/candidates"
+        printf '%s\n' 'WARN_VISIBLE_INVENTORY: git-visible reserved-path inventory failed; falling back to the physical walk (non-blocking)' >&2
+    fi
+    set --
+fi
 # GNU/BSD/Git-Bash find default to physical traversal; never add -L. Reserved
 # prefixes are a superset; the worker performs exact, suffix-normalized matching.
 # Metadata and conventional agent worktree containers are pruned before descent.
 inventory_source=${self%/*}/reserved_path_inventory.rs
 inventory_native=false
-case "$(uname -s 2>/dev/null):$(uname -m 2>/dev/null)" in
-    Linux:x86_64|Linux:aarch64)
+case "$inventory_visible:$(uname -s 2>/dev/null):$(uname -m 2>/dev/null)" in
+    false:Linux:x86_64|false:Linux:aarch64)
         if [ -f "$inventory_source" ] && [ -d /proc/self/fd ] && command -v rustc >/dev/null 2>&1; then
             inventory_native=true
         fi
@@ -289,7 +396,7 @@ if [ "$inventory_native" = true ]; then
     fi
 fi
 scan_failed=false
-if [ "$inventory_native" = true ]; then
+if [ "$inventory_native" = true ] || [ "$inventory_visible" = true ]; then
     if [ -s "$scratch/candidates" ] && ! xargs -0 sh "$self" --check-candidates \
         "$root" "$stat_style" "$failure_marker" < "$scratch/candidates"; then
         scan_failed=true
