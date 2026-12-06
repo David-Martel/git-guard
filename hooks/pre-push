@@ -210,8 +210,9 @@ fi
 # On well-known single-namespace forges (github.com, gitlab.com, bitbucket.org),
 # https, http, git, ssh://git@host/path (including git+ssh / ssh+git) and
 # SCP-like git@host:path share one key, ignoring host case, HTTP(S) userinfo,
-# a trailing ".git" suffix, and trailing slashes. On other hosts, https/http/git
-# normalise only within the same scheme, while SSH/SCP URLs get no key (only the
+# a trailing ".git" suffix, and trailing slashes. On other hosts, unauthenticated
+# web URLs keep the exact path and only normalise host and scheme case.
+# Authenticated web URLs and SSH/SCP URLs get no key (only the
 # exact string matches): on standard SSH servers, SCP-like user@host:rel is
 # relative to that user's home directory whereas ssh://user@host/abs and
 # host:/abs are root-absolute, and different users or repo vs repo.git paths are
@@ -272,6 +273,7 @@ git_guard_url_key() {
       esac ;;
     *) _gk_kind=local; _gk_path="$_gk_url" ;;
   esac
+  _gk_literal_path="$_gk_path"
   while :; do
     case "$_gk_path" in ?*/) _gk_path="${_gk_path%/}" ;; *) break ;; esac
   done
@@ -304,13 +306,16 @@ git_guard_url_key() {
   else
     case "$_gk_host" in
       github.com | gitlab.com | bitbucket.org) _gk_ns=net ;;
-      *) _gk_ns="$_gk_scheme" ;;
+      *)
+        case "$_gk_auth" in *@*) return 0 ;; esac
+        _gk_ns="$_gk_scheme"
+        _gk_path="$_gk_literal_path" ;;
     esac
   fi
   case "$_gk_path" in
-    '' | / | *//* | */.git) return 0 ;;
+    '' | / | *//* | */.git | */.git/) return 0 ;;
   esac
-  _gk_path="${_gk_path%.git}"
+  [ "$_gk_ns" != net ] || _gk_path="${_gk_path%.git}"
   case "$_gk_path" in '' | / | *//*) return 0 ;; esac
   printf '%s %s%s\n' "$_gk_ns" "$_gk_host" "$_gk_path"
 }
@@ -330,6 +335,40 @@ git_guard_destination_remotes() {
        { [ -n "$_gd_key" ] && [ "$(git_guard_url_key "$_gd_fetch")" = "$_gd_key" ]; }; then
       printf '%s\n' "$_gd_name"
     fi
+  done
+}
+
+# Produce exclusions only for standard, disjoint fetch namespaces. A custom
+# destination can write into another remote's refs, so a custom refspec leaves
+# only reported old values as exclusions. Nested names can overlap
+# even with standard refspecs: a branch name can contain slashes.
+git_guard_tracking_args() {
+  [ -n "$1" ] || return 0
+  _gt_names="$(git remote 2>/dev/null)" || return 0
+  _gt_specs="$(git config --get-regexp '^remote\..*\.fetch$' 2>/dev/null)" || return 0
+  _gt_standard=" "
+  while IFS=' ' read -r _gt_key _gt_spec; do
+    _gt_owner="${_gt_key#remote.}"
+    _gt_owner="${_gt_owner%.fetch}"
+    _gt_expected="refs/heads/*:refs/remotes/$_gt_owner/*"
+    case "$_gt_spec" in
+      "$_gt_expected" | "+$_gt_expected") _gt_standard="$_gt_standard$_gt_owner " ;;
+      *) return 0 ;;
+    esac
+  done <<EOF
+$_gt_specs
+EOF
+  for _gt_name in $1; do
+    case "$_gt_standard" in *" $_gt_name "*) : ;; *) continue ;; esac
+    git check-ref-format "refs/remotes/$_gt_name/tracking" 2>/dev/null || continue
+    _gt_overlap=0
+    for _gt_other in $_gt_names; do
+      [ "$_gt_other" != "$_gt_name" ] || continue
+      case "$_gt_other/" in "$_gt_name/"*) _gt_overlap=1; break ;; esac
+      case "$_gt_name/" in "$_gt_other/"*) _gt_overlap=1; break ;; esac
+    done
+    [ "$_gt_overlap" -eq 0 ] || continue
+    printf ' --remotes=%s' "$_gt_name"
   done
 }
 
@@ -375,10 +414,7 @@ git_guard_scan_pushed() {
   else
     _gg_remote_names="$(git_guard_destination_remotes "${2:-}")"
   fi
-  _gg_remote_args=""
-  for _gg_name in $_gg_remote_names; do
-    _gg_remote_args="$_gg_remote_args --remotes=$_gg_name"
-  done
+  _gg_remote_args="$(git_guard_tracking_args "$_gg_remote_names")"
   # One extra commit distinguishes a full page from overflow. Count the
   # complete range only when the over-cap diagnostic needs the exact total.
   # shellcheck disable=SC2086  # word-split lists of full commit ids
@@ -395,8 +431,12 @@ git_guard_scan_pushed() {
   # A new ref with no remote to bound it walks the whole history behind the
   # tip (up to the cap below). The raw hook destination can contain credentials.
   if [ -z "$_gg_remote_args" ] && [ "$_gg_unknown_old" = 1 ]; then
-    printf 'git-guard pre-push: no configured remote fetches this destination, so its history is unknown here; scanning %s commit(s) not in the old value(s) it reported.\n' \
-      "${_gg_total:-$#}" >&2
+    _gg_history="no configured remote fetches this destination, so its history is unknown here"
+    if [ -n "$_gg_remote_names" ]; then
+      _gg_history="configured tracking refs cannot establish the destination's history"
+    fi
+    printf 'git-guard pre-push: %s; scanning %s commit(s) not in the old value(s) it reported.\n' \
+      "$_gg_history" "${_gg_total:-$#}" >&2
   fi
   if [ "$#" -gt "$git_guard_scan_cap" ]; then
     printf 'git-guard pre-push: %s new commits; scanning the newest %s for secrets.\n' \

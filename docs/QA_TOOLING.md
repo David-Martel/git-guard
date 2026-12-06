@@ -79,12 +79,15 @@ The [pre-push hook](../hooks/pre-push) reads up to 501 commits in the
 destination-relative range. Through 500 commits it uses that list directly.
 For a larger range it counts all new commits for the diagnostic and scans
 the same newest 500. A failed traversal blocks the push before scanning.
-The range excludes the tracking refs of each remote whose fetch URL names the
-destination URL. That holds for a push by name, by URL, or through a `pushurl`
-that is the same repository under another scheme or spelling. A new ref pushed
-to a destination no remote fetches prints why its history is scanned and how
-many commits that is. The warning omits the destination URL because it can
-contain credentials ([FLEET_ROLLOUT.md §5](FLEET_ROLLOUT.md#5-what-pre-push-re-checks)).
+The range excludes tracking refs when a matching fetch URL and an unambiguous
+standard fetch namespace establish the destination's history. The known forge
+allowlist permits cross-transport, `.git` suffix, and trailing slash variants.
+Other web endpoints retain the literal path. Their authenticated URLs require an
+exact string match. Nested remote names with overlapping tracking namespaces and
+custom fetch refspecs fall back to the destination's reported old values. For a
+new ref without verified tracking history, the warning explains the fallback and
+gives the commit count. It omits the URL because URLs can contain credentials.
+See [FLEET_ROLLOUT.md §5](FLEET_ROLLOUT.md#5-what-pre-push-re-checks).
 
 The [range controls](../tests/40-prepush-content-and-bare.t.sh) exercise
 empty, below-cap, exact-cap, and larger ranges and failures in either
@@ -93,17 +96,16 @@ traversal. Independent review is pending. The control file SHA-256 is
 The [destination controls](../tests/45-prepush-scan-scope.t.sh) run the hook
 with a recording scanner. They check that a push by URL and a pushurl twin scan
 only the new commit on allowlisted single-namespace forges (`github.com`,
-`gitlab.com`, `bitbucket.org`), same-scheme HTTP(S) spelling variants, and
-empty-authority `file:///abs` local paths; that look-alike URLs, trailing
-`/.git` segments, authority-bearing `file://` URLs, non-`git` SSH users, and
-non-forge SSH/SCP URLs across schemes or users scan the whole history; and that
-the unknown-destination warning appears. Real pushes check that a secret is
-still refused on each route, including when an unrelated authority-bearing
-`file://` remote shares a relative path suffix. Independent review is pending.
+`gitlab.com`, `bitbucket.org`), unauthenticated web URLs with equivalent host
+and scheme spelling, and empty-authority `file:///abs` local paths. Look-alike
+URLs and ambiguous tracking namespaces exercise the fallback in local fixtures.
+The suite also checks the unknown-destination warning and the refusal of local
+pushes containing the existing synthetic secret fixture. Independent review is
+pending for the changed controls.
 The control file SHA-256 is
-`fc4d4ee81b477c81732ed33f94ed5521500a7301bdca7fd9200fab44ed1701d6`.
+`5777a3e30c02b7f84b76d7a59d5c0304149a7245ef8aa26b152b42a7ddf4ffb3`.
 The hook SHA-256 is
-`8dd2401202a646a55baae4ac68f4e4591747dfe4ff1c2f0582a2d4e17de4c789`.
+`aa28a83a9b9b53dd384c12de593f3f11f96cf5a19fd6a1ab850435707ef89692`.
 
 ### Bypass / escape hatches (documented, not accidental)
 - `LEFTHOOK=0 git commit …` — short-circuits the stub BEFORE the git-guard block

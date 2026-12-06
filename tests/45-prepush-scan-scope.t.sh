@@ -11,9 +11,8 @@
 # two commits took 3.2 s. The fix maps the destination URL to the remote that
 # fetches it after normalising the URL (scheme/SSH equivalence only for
 # well-known single-namespace forges with git@ SSH userinfo, same-scheme
-# HTTP(S) spelling variants elsewhere, empty-authority file:/// local paths,
-# host case, ".git" suffix, trailing slashes) and uses that remote's tracking
-# refs.
+# host and scheme case for unauthenticated URLs elsewhere, and empty-authority
+# file:/// local paths). Only unambiguous tracking namespaces can bound the scan.
 #
 # What must not change: every commit the destination may not hold is still
 # scanned. A URL that only resembles a remote's (another owner, a longer name,
@@ -69,9 +68,8 @@ t_ss_scan() {
 
 t_case_prepush_scan_scope() {
   # Protects: a fast, still complete pushed-range secret scan for URL pushes and twin pushurls.
-  # Detects: the history walk falling back to the 500-commit cap when a remote fetches the
-  #   destination, a look-alike URL being trusted, a lost warning, and a secret in a new
-  #   commit passing.
+  # Detects: an unnecessary history walk for a safe tracking namespace, a look-alike URL
+  #   or overlapping tracking refs being trusted, a lost warning, and a secret in a new commit passing.
   # Needs: local Git and the isolated scanner recorder; no network (remote hosts are never contacted).
   # Breadcrumb: hooks/pre-push git_guard_url_key, git_guard_destination_remotes, git_guard_scan_pushed.
   t_begin "45 pre-push: secret scan bounded by the destination's remote, URL and pushurl pushes"
@@ -172,7 +170,7 @@ SH
               "ssh://git@gitlab.com/Group/Sub/Repo" \
               "git@bitbucket.org:Team/Repo.git" \
               "ssh://git@bitbucket.org/Team/Repo" \
-              "https://user@web.example/team/repo/" \
+              "HTTPS://WEB.EXAMPLE/team/repo.git" \
               "git@myserver.example:team/repo.git" \
               "alice@myserver.example:repo.git" \
               "file:///abs/repo.git" \
@@ -235,6 +233,9 @@ SH
               "ssh://bob@myserver.example/repo.git" \
               "ssh://bob@myserver.example/srv/repo.git" \
               "http://web.example/team/repo.git" \
+              "https://web.example/team/repo" \
+              "https://web.example/team/repo.git/" \
+              "https://user@web.example/team/repo.git" \
               "git@web.example:team/repo.git" \
               "ssh://git@web.example/team/repo.git" \
               "file://localhost/abs/repo.git" \
@@ -246,6 +247,42 @@ SH
     t_ss_check "look-alike '$dest': scans all 6 commits (scanned $t_ss_count)" \
       t_ss_got 6
   done
+
+  # Inert commits and the scanner recorder exercise tracking ownership without
+  # any transfer. A branch-shaped child ref is ambiguous in both namespaces.
+  (
+    cd "$r" &&
+      git config remote.fixture_parent.url "https://parent.invalid/project.git" &&
+      git config remote.fixture_parent.fetch '+refs/heads/*:refs/remotes/fixture_parent/*' &&
+      git config remote.fixture_parent/child.url "https://child.invalid/project.git" &&
+      git config remote.fixture_parent/child.fetch '+refs/heads/*:refs/remotes/fixture_parent/child/*' &&
+      git update-ref refs/remotes/fixture_parent/child/main "$base"
+  ) || { t_fail "nested tracking fixture"; return 1; }
+  t_ss_scan "https://parent.invalid/project.git" "https://parent.invalid/project.git" "$clean"
+  t_ss_check "nested tracking: URL selection retains every ambiguous commit" t_ss_got 6
+  t_ss_check "nested tracking: warning identifies unverified tracking history" \
+    grep -Fq "configured tracking refs cannot establish the destination's history" "$t_ss_stub/output"
+  t_ss_scan fixture_parent/child "https://child.invalid/project.git" "$clean"
+  t_ss_check "nested tracking: named child also retains every ambiguous commit" t_ss_got 6
+  if ! (
+    git -C "$r" update-ref -d refs/remotes/fixture_parent/child/main "$base" &&
+      git -C "$r" config --remove-section remote.fixture_parent/child &&
+      git -C "$r" config --remove-section remote.fixture_parent
+  ); then
+    t_fail "remove nested tracking fixture"
+    return 1
+  fi
+
+  if ! (
+    git -C "$r" config remote.fixture_custom.url "https://custom.invalid/project.git" &&
+      git -C "$r" config remote.fixture_custom.fetch '+refs/heads/*:refs/remotes/hub/*'
+  ); then
+    t_fail "custom tracking fixture"
+    return 1
+  fi
+  t_ss_scan hub "https://GitHub.Com/Owner/Repo.git" "$clean"
+  t_ss_check "custom tracking: another fetch refspec prevents history exclusion" t_ss_got 6
+  git -C "$r" config --remove-section remote.fixture_custom || { t_fail "remove custom tracking fixture"; return 1; }
 
   # --- no remote fetches the destination: scan the history and say why -----
   t_ss_scan "$t_ss_dir/nowhere.git" "$t_ss_dir/nowhere.git" "$clean"
