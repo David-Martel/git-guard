@@ -828,8 +828,14 @@ pair, which makes every git command fail.
 A tip that is not an ancestor is preserved before anything is removed: it is
 pinned to a temporary ref, bundled, verified with `git bundle verify`, a
 `.sha256` file is written beside the bundle, and only then is the temporary ref
-deleted. If any of those steps fails, nothing is removed. Every branch is
-deleted with an atomic compare-and-delete of the exact tip that was checked
+deleted. If any of those steps fails, nothing is removed. When Git reports
+shallow history or cannot establish whether the repository is shallow, drain
+keeps any tip that needs preservation and does not create or reuse a bundle.
+A bundle made in a shallow clone can pass local verification and still omit
+parents needed for restore. Use a complete clone for bundle-dependent cleanup.
+Dry-run inspection and cleanup of exact ancestors remain available.
+
+Every branch is deleted with an atomic compare-and-delete of the checked tip
 (`git update-ref -d <ref> <tip>`), never `git branch -d`, which deletes whatever
 the branch points at now. An ancestor of the base needs no bundle; squash-merged
 work is deleted only after its bundle exists. Because a same-tip checkout does

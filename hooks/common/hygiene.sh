@@ -791,6 +791,11 @@ hyg_bundle_has_tip() {
 # removes the partial files and returns 1: callers must then remove nothing.
 # Date-free, sha-qualified file name.
 hyg_preserve() {
+  # A bundle from shallow history can verify but omit the boundary commit's parents.
+  if ! _shallow="$(git rev-parse --is-shallow-repository 2>/dev/null)" || [ "$_shallow" != false ]; then
+    hyg_say "git-guard hygiene: cannot preserve $1 with shallow history or an inconclusive history check; use a complete clone"
+    return 1
+  fi
   _dir="$(git config --get hygiene.preserveDir 2>/dev/null || true)"
   [ -n "$_dir" ] || _dir="${XDG_STATE_HOME:-$HOME/.local/state}/git-guard/preserve"
   _repo="$(basename "$(git rev-parse --show-toplevel 2>/dev/null)")"
