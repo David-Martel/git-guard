@@ -272,6 +272,49 @@ t_hyg_fail_closed() {
   return 0
 }
 
+# Protects: a clean non-ancestor worktree and its exact branch tip.
+# Detects: drain treating a bundle from a shallow object store as recoverable.
+# Needs: Git with shallow cloning and a local fixture with a squash-equivalent branch.
+# Breadcrumb: hooks/common/hygiene.sh, hyg_preserve.
+t_hyg_shallow_preservation_case() (
+  mode=$1
+  fixture=$(mktemp -d "$GG_T_TMPROOT/shallow-preserve.XXXXXX") || exit 1
+  source=$(t_hyg_repo) || exit 1
+  git -C "$source" commit -q --allow-empty -m older &&
+    git -C "$source" commit -q --allow-empty -m shared &&
+    t_hyg_branch "$source" candidate || exit 1
+  tip=$(git -C "$source" rev-parse refs/heads/candidate) || exit 1
+  git -C "$source" commit -q --allow-empty -m advance-main &&
+    git -C "$source" cherry-pick "$tip" >/dev/null || exit 1
+
+  repo="$fixture/repo"
+  checkout="$fixture/worktree"
+  preserve="$fixture/bundles"
+  if [ "$mode" = shallow ]; then set -- --depth 3; else set --; fi
+  git clone -q --no-local --no-single-branch -b main "$@" "$source" "$repo" &&
+    git -C "$repo" config core.hooksPath "$GG_T_TMPROOT/no-hooks" &&
+    git -C "$repo" config hygiene.drainMinAgeMinutes 0 &&
+    git -C "$repo" config hygiene.preserveDir "$preserve" &&
+    git -C "$repo" worktree add -q -b candidate "$checkout" origin/candidate || exit 1
+  [ "$(git -C "$repo" rev-parse refs/heads/candidate)" = "$tip" ] || exit 1
+  shallow=$(git -C "$repo" rev-parse --is-shallow-repository) || exit 1
+  case "$mode:$shallow" in shallow:true|complete:false) : ;; *) exit 1 ;; esac
+  ( cd "$repo" && sh "$GG_ROOT/hooks/common/hygiene.sh" drain --dry-run ) > "$fixture/plan" 2>&1 ||
+    exit 1
+  grep -Fq 'candidate, patch-equivalent' "$fixture/plan" || { cat "$fixture/plan" >&2; exit 1; }
+  ( cd "$repo" && sh "$GG_ROOT/hooks/common/hygiene.sh" drain --apply ) > "$fixture/apply" 2>&1 ||
+    exit 1
+
+  if [ "$mode" = shallow ]; then
+    grep -Fq 'shallow history' "$fixture/apply" && [ -d "$checkout" ] && [ ! -e "$preserve" ] &&
+      [ "$(git -C "$repo" rev-parse refs/heads/candidate)" = "$tip" ] ||
+      { cat "$fixture/apply" >&2; exit 1; }
+  else
+    [ ! -d "$checkout" ] && ! git -C "$repo" show-ref --verify --quiet refs/heads/candidate &&
+      grep -Fq 'bundle:' "$fixture/apply" || { cat "$fixture/apply" >&2; exit 1; }
+  fi
+)
+
 t_case_hygiene() {
   t_begin "29 backlog hygiene limits (new-branch push gate, warn, drain)"
   hyg_had_gcg="${GIT_CONFIG_GLOBAL+x}"
@@ -280,6 +323,12 @@ t_case_hygiene() {
   : > "$GIT_CONFIG_GLOBAL"
   export GIT_CONFIG_GLOBAL
   t_hyg_body
+  t_hyg_shallow_preservation_case shallow \
+    && t_ok "drain keeps the shallow checkout and exact ref without writing a bundle" \
+    || t_fail "shallow bundle-dependent drain did not preserve custody"
+  t_hyg_shallow_preservation_case complete \
+    && t_ok "drain preserves and retires the same exact checkout from complete history" \
+    || t_fail "complete-history positive control did not drain the equivalent checkout"
   if [ -n "$hyg_had_gcg" ]; then GIT_CONFIG_GLOBAL="$hyg_old_gcg"; export GIT_CONFIG_GLOBAL
   else unset GIT_CONFIG_GLOBAL; fi
 }
