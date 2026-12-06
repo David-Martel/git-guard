@@ -533,6 +533,71 @@ fn windows_batch_script_safe_run_and_batbadbut_rejection() {
     }
 }
 
+#[cfg(windows)]
+#[test]
+fn windows_batch_script_neutralizes_percent_expansion_and_command_injection() {
+    let dir = TestDir::new("win-cmd-percent");
+    let out_path = dir.path().join("out");
+    let err_path = dir.path().join("err");
+    let marker = dir.path().join("injected-marker.txt");
+    let helper = helper_exe();
+
+    // Place the .cmd shim in a directory containing spaces and `%USERNAME%` so
+    // script-path escaping is exercised live alongside argument escaping.
+    let shim_dir = dir.path().join("dir %USERNAME% space");
+    fs::create_dir_all(&shim_dir).expect("create percent shim dir");
+    let shim = shim_dir.join("forward.cmd");
+    let shim_body = format!("@echo off\r\n\"{}\" %*\r\n", helper.display());
+    fs::write(&shim, shim_body).expect("write forwarding cmd shim");
+
+    let literal_args = [
+        "%USERNAME%",
+        "100%USERNAME%x",
+        "--format=%H%x00%G?%x00%GS",
+        r"C:\dir\%USERNAME%\tail\",
+        r"C:\dir\plain\",
+        "%USERNAME%&echo pwned",
+        "!USERNAME!",
+        "%GG_INJECT_TEST%",
+    ];
+    let inject_payload = format!("x\"&echo INJECTED > \"{}\"", marker.display());
+
+    let res = Command::new(WORKER_BIN)
+        .env("GG_INJECT_TEST", &inject_payload)
+        .args(["--timeout-seconds", "5", "--output"])
+        .arg(&out_path)
+        .arg("--error")
+        .arg(&err_path)
+        .arg("--")
+        .arg(&shim)
+        .arg("binary_and_argv")
+        .args(literal_args)
+        .output()
+        .expect("run batch percent round-trip");
+    assert_eq!(
+        res.status.code(),
+        Some(0),
+        "stderr={}\nchild_err={}",
+        String::from_utf8_lossy(&res.stderr),
+        String::from_utf8_lossy(&fs::read(&err_path).unwrap_or_default()),
+    );
+    assert!(
+        !marker.exists(),
+        "command injection positive control failed: marker file was created"
+    );
+
+    let mut expected = Vec::new();
+    for arg in literal_args {
+        expected.extend_from_slice(arg.as_bytes());
+        expected.push(0);
+    }
+    assert_eq!(
+        fs::read(&out_path).expect("read batch out"),
+        expected,
+        "batch arguments did not round-trip verbatim through cmd.exe"
+    );
+}
+
 #[cfg(unix)]
 #[test]
 fn posix_sigterm_cancels_and_cleans_up_descendants() {

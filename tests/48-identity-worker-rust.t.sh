@@ -7,10 +7,13 @@
 # Behaviour protected: the Rust process supervisor builds cleanly offline
 # (--locked), passes its unit and black-box containment tests, matches the
 # Python worker's CLI/exit-code/output/deadline/limit contract, runs
-# hooks/common/identity.sh verify without invoking uv or Python, and fails
-# closed when GIT_GUARD_IDENTITY_WORKER_BIN points to a missing binary.
+# hooks/common/identity.sh verify without invoking uv or Python, fails
+# closed when GIT_GUARD_IDENTITY_WORKER_BIN points to a missing binary,
+# and is validated directly by install.sh's qa_verify_materialized_tree gate
+# (admitting Rust-only hosts without uv/Python and refusing promotion when
+# the selected Rust worker fails --check-runtime even when Python is present).
 #
-# Breadcrumb: tools/git-guard-identity-worker/src/main.rs, hooks/common/identity.sh
+# Breadcrumb: tools/git-guard-identity-worker/src/main.rs, hooks/common/identity.sh, install.sh
 # shellcheck shell=sh
 
 gg_iwr_native_path() {
@@ -260,6 +263,146 @@ t_case_identity_worker_rust() {
   else
     gg_id_skip_or_fail "identity.sh Rust worker integration"
   fi
+
+  # --- install.sh qa_verify_materialized_tree promotion-gate controls ---
+  gg_iwr_inst="$gg_iwr_lab/inst"
+  gg_iwr_tree="$gg_iwr_inst/tree"
+  gg_iwr_fakehome="$gg_iwr_inst/home"
+  mkdir -p "$gg_iwr_tree/hooks/common" "$gg_iwr_inst/trip" "$gg_iwr_fakehome"
+  printf '#!/bin/sh\nexit 0\n' > "$gg_iwr_tree/hooks/pre-commit"
+  chmod +x "$gg_iwr_tree/hooks/pre-commit"
+  printf '#!/bin/sh\nexit 0\n' > "$gg_iwr_tree/hooks/common/qa_gate.sh"
+  cp "$GG_ROOT/hooks/common/identity.sh" "$gg_iwr_tree/hooks/common/identity.sh"
+  cp "$GG_ROOT/hooks/common/identity_worker.py" "$gg_iwr_tree/hooks/common/identity_worker.py"
+
+  gg_iwr_inst_marker="$gg_iwr_inst/interpreter-calls"
+  : > "$gg_iwr_inst_marker"
+  for gg_iwr_tw in uv python python3 py; do
+    printf '#!/bin/sh\nprintf "%%s %%s\\n" "%s" "$*" >> "%s"\nexit 97\n' \
+      "$gg_iwr_tw" "$gg_iwr_inst_marker" > "$gg_iwr_inst/trip/$gg_iwr_tw"
+    chmod +x "$gg_iwr_inst/trip/$gg_iwr_tw"
+  done
+
+  gg_iwr_gate="$gg_iwr_inst/gate.sh"
+  {
+    printf '#!/bin/sh\nset -u\n'
+    sed -n '/^vnc_dead_state() {$/,/^}$/p; /^vnc_alive() {$/,/^}$/p; /^verify_native_containment() {$/,/^}$/p; /^qa_verify_materialized_tree() {$/,/^}$/p' \
+      "$GG_ROOT/install.sh"
+    printf 'qa_verify_materialized_tree "$1"\n'
+  } > "$gg_iwr_gate"
+
+  gg_iwr_wname="git-guard-identity-worker"
+  gg_iwr_broken_bin="$gg_iwr_inst/broken-worker"
+  if gg_is_windows; then
+    gg_iwr_wname="git-guard-identity-worker.exe"
+    gg_iwr_broken_bin="$gg_iwr_broken_bin.exe"
+  fi
+  gg_iwr_broken_src="$gg_iwr_inst/broken_worker.rs"
+  printf 'fn main() { std::process::exit(1); }\n' > "$gg_iwr_broken_src"
+  if rustc --edition=2021 -o "$(gg_iwr_native_path "$gg_iwr_broken_bin")" \
+       "$(gg_iwr_native_path "$gg_iwr_broken_src")" >"$gg_iwr_inst/broken-build.log" 2>&1; then
+    t_ok "compiled failing Rust worker control binary"
+  else
+    t_fail "failed to compile failing Rust worker control binary"
+    cat "$gg_iwr_inst/broken-build.log" >&2
+    rm -rf "$gg_iwr_lab"
+    return
+  fi
+
+  # Control 1: Rust-only host via explicit GIT_GUARD_IDENTITY_WORKER_BIN passes without uv/Python.
+  : > "$gg_iwr_inst_marker"
+  ( PATH="$gg_iwr_inst/trip:$PATH" HOME="$gg_iwr_fakehome" USERPROFILE="$gg_iwr_fakehome" \
+    GIT_GUARD_IDENTITY_WORKER_MODE="" GIT_GUARD_IDENTITY_WORKER_BIN="$gg_iwr_bin" \
+    sh "$gg_iwr_gate" "$gg_iwr_tree" >"$gg_iwr_inst/explicit-ok.out" 2>&1 )
+  t_expect_rc 0 "$?" "install gate: valid GIT_GUARD_IDENTITY_WORKER_BIN passes on Rust-only host"
+  if [ -s "$gg_iwr_inst_marker" ]; then
+    t_fail "install gate: explicit Rust worker invoked an interpreter ($(head -n 1 "$gg_iwr_inst_marker"))"
+  else
+    t_ok "install gate: explicit Rust worker ran with zero uv/Python invocations"
+  fi
+
+  # Control 2: Broken explicit GIT_GUARD_IDENTITY_WORKER_BIN fails closed even with real Python/uv.
+  ( HOME="$gg_iwr_fakehome" USERPROFILE="$gg_iwr_fakehome" \
+    GIT_GUARD_IDENTITY_WORKER_MODE="" GIT_GUARD_IDENTITY_WORKER_BIN="$gg_iwr_broken_bin" \
+    sh "$gg_iwr_gate" "$gg_iwr_tree" >"$gg_iwr_inst/explicit-broken.out" 2>&1 )
+  t_expect_rc 2 "$?" "install gate: broken GIT_GUARD_IDENTITY_WORKER_BIN fails closed (rc 2)"
+  grep -q 'VERIFY FAILED' "$gg_iwr_inst/explicit-broken.out"
+  t_assert "$?" "install gate: broken GIT_GUARD_IDENTITY_WORKER_BIN reports VERIFY FAILED"
+
+  # Control 3: Missing explicit GIT_GUARD_IDENTITY_WORKER_BIN fails closed even with real Python/uv.
+  ( HOME="$gg_iwr_fakehome" USERPROFILE="$gg_iwr_fakehome" \
+    GIT_GUARD_IDENTITY_WORKER_MODE="" GIT_GUARD_IDENTITY_WORKER_BIN="/nonexistent/$gg_iwr_wname" \
+    sh "$gg_iwr_gate" "$gg_iwr_tree" >"$gg_iwr_inst/explicit-missing.out" 2>&1 )
+  t_expect_rc 2 "$?" "install gate: missing GIT_GUARD_IDENTITY_WORKER_BIN fails closed (rc 2)"
+  grep -q 'GIT_GUARD_IDENTITY_WORKER_BIN' "$gg_iwr_inst/explicit-missing.out"
+  t_assert "$?" "install gate: missing GIT_GUARD_IDENTITY_WORKER_BIN names the variable"
+
+  # Controls 4-7: Auto-discovered Rust worker (candidate tree & deployed $HOME/.local/share/git-guard/bin).
+  # On Windows this exercises the unmodified identity.sh directly; on POSIX we strip the
+  # gg_native_runner() marker in a copy so the non-native worker selection path is covered too.
+  gg_iwr_auto_tree="$gg_iwr_tree"
+  if ! gg_is_windows; then
+    gg_iwr_auto_tree="$gg_iwr_inst/worker-only-tree"
+    mkdir -p "$gg_iwr_auto_tree/hooks/common"
+    cp "$gg_iwr_tree/hooks/pre-commit" "$gg_iwr_auto_tree/hooks/pre-commit"
+    cp "$gg_iwr_tree/hooks/common/qa_gate.sh" "$gg_iwr_auto_tree/hooks/common/qa_gate.sh"
+    cp "$gg_iwr_tree/hooks/common/identity_worker.py" "$gg_iwr_auto_tree/hooks/common/identity_worker.py"
+    sed 's/gg_native_runner()/gg_native_disabled()/g' \
+      "$gg_iwr_tree/hooks/common/identity.sh" > "$gg_iwr_auto_tree/hooks/common/identity.sh"
+  fi
+
+  # Control 4: Candidate-tree release Rust worker passes on Rust-only host (zero uv/Python).
+  gg_iwr_cand_dir="$gg_iwr_auto_tree/tools/git-guard-identity-worker/target/release"
+  mkdir -p "$gg_iwr_cand_dir"
+  cp "$gg_iwr_bin" "$gg_iwr_cand_dir/$gg_iwr_wname"
+  chmod +x "$gg_iwr_cand_dir/$gg_iwr_wname"
+  : > "$gg_iwr_inst_marker"
+  ( PATH="$gg_iwr_inst/trip:$PATH" HOME="$gg_iwr_fakehome" USERPROFILE="$gg_iwr_fakehome" \
+    GIT_GUARD_IDENTITY_WORKER_MODE="" GIT_GUARD_IDENTITY_WORKER_BIN="" \
+    sh "$gg_iwr_gate" "$gg_iwr_auto_tree" >"$gg_iwr_inst/cand-ok.out" 2>&1 )
+  t_expect_rc 0 "$?" "install gate: candidate-tree Rust worker passes on Rust-only host"
+  if [ -s "$gg_iwr_inst_marker" ]; then
+    t_fail "install gate: candidate-tree Rust worker invoked an interpreter ($(head -n 1 "$gg_iwr_inst_marker"))"
+  else
+    t_ok "install gate: candidate-tree Rust worker ran with zero uv/Python invocations"
+  fi
+
+  # Control 5: Broken candidate-tree Rust worker fails closed even when real uv/Python are available.
+  cp "$gg_iwr_broken_bin" "$gg_iwr_cand_dir/$gg_iwr_wname"
+  chmod +x "$gg_iwr_cand_dir/$gg_iwr_wname"
+  ( HOME="$gg_iwr_fakehome" USERPROFILE="$gg_iwr_fakehome" \
+    GIT_GUARD_IDENTITY_WORKER_MODE="" GIT_GUARD_IDENTITY_WORKER_BIN="" \
+    sh "$gg_iwr_gate" "$gg_iwr_auto_tree" >"$gg_iwr_inst/cand-broken.out" 2>&1 )
+  t_expect_rc 2 "$?" "install gate: broken candidate-tree Rust worker fails closed (rc 2)"
+  grep -q 'VERIFY FAILED' "$gg_iwr_inst/cand-broken.out"
+  t_assert "$?" "install gate: broken candidate-tree Rust worker refuses promotion without Python fallback"
+  rm -f "$gg_iwr_cand_dir/$gg_iwr_wname"
+
+  # Control 6: Deployed $HOME/.local/share/git-guard/bin Rust worker passes on Rust-only host.
+  gg_iwr_dep_dir="$gg_iwr_fakehome/.local/share/git-guard/bin"
+  mkdir -p "$gg_iwr_dep_dir"
+  cp "$gg_iwr_bin" "$gg_iwr_dep_dir/$gg_iwr_wname"
+  chmod +x "$gg_iwr_dep_dir/$gg_iwr_wname"
+  : > "$gg_iwr_inst_marker"
+  ( PATH="$gg_iwr_inst/trip:$PATH" HOME="$gg_iwr_fakehome" USERPROFILE="$gg_iwr_fakehome" \
+    GIT_GUARD_IDENTITY_WORKER_MODE="" GIT_GUARD_IDENTITY_WORKER_BIN="" \
+    sh "$gg_iwr_gate" "$gg_iwr_auto_tree" >"$gg_iwr_inst/dep-ok.out" 2>&1 )
+  t_expect_rc 0 "$?" "install gate: deployed Rust worker passes on Rust-only host"
+  if [ -s "$gg_iwr_inst_marker" ]; then
+    t_fail "install gate: deployed Rust worker invoked an interpreter ($(head -n 1 "$gg_iwr_inst_marker"))"
+  else
+    t_ok "install gate: deployed Rust worker ran with zero uv/Python invocations"
+  fi
+
+  # Control 7: Broken deployed Rust worker fails closed even when real uv/Python are available.
+  cp "$gg_iwr_broken_bin" "$gg_iwr_dep_dir/$gg_iwr_wname"
+  chmod +x "$gg_iwr_dep_dir/$gg_iwr_wname"
+  ( HOME="$gg_iwr_fakehome" USERPROFILE="$gg_iwr_fakehome" \
+    GIT_GUARD_IDENTITY_WORKER_MODE="" GIT_GUARD_IDENTITY_WORKER_BIN="" \
+    sh "$gg_iwr_gate" "$gg_iwr_auto_tree" >"$gg_iwr_inst/dep-broken.out" 2>&1 )
+  t_expect_rc 2 "$?" "install gate: broken deployed Rust worker fails closed (rc 2)"
+  grep -q 'VERIFY FAILED' "$gg_iwr_inst/dep-broken.out"
+  t_assert "$?" "install gate: broken deployed Rust worker refuses promotion without Python fallback"
 
   rm -rf "$gg_iwr_lab"
 }

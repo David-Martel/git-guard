@@ -137,8 +137,8 @@ branch. "Unset" means the default behaviour applies.
 | `GIT_GUARD_PRECOMMIT_SUBMODULES` | `hooks/common/precommit-provider.sh` (via `pre-push`) | Submodule policy of the declared pre-commit pre-push route: `validate` (default) checks each gitlink recursively, `refuse` refuses any gitlink. Beats `git config gitGuard.precommitSubmodules`; any other value refuses. |
 | `GIT_GUARD_HYGIENE` | `hooks/common/hygiene.sh` (via `pre-push`, `post-checkout`) | Backlog-limit mode for this invocation: `off`, `warn` or `enforce`. Beats `git config hygiene.mode`; an unknown value means `warn`. See §12. |
 | `GIT_GUARD_HYGIENE_GH` | `hooks/common/hygiene.sh` | `gh` executable for the open-PR count (tests stub it). |
-| `GIT_GUARD_IDENTITY_WORKER_BIN` | `hooks/common/identity.sh` | Explicit path to a compiled `git-guard-identity-worker` Rust binary (`tools/git-guard-identity-worker`). Takes highest priority over auto-discovered release/installed binaries and fails closed (exit 3) when missing or non-executable. |
-| `GIT_GUARD_IDENTITY_WORKER_MODE` | `hooks/common/identity.sh` | Set to `python` to force the legacy `uv` + `hooks/common/identity_worker.py` path instead of a compiled Rust worker binary. |
+| `GIT_GUARD_IDENTITY_WORKER_BIN` | `hooks/common/identity.sh`, `install.sh` | Explicit path to a compiled `git-guard-identity-worker` Rust binary (`tools/git-guard-identity-worker`). Takes highest priority over auto-discovered release/installed binaries and fails closed (exit 3 at verify time; exit 2 in `install.sh` promotion gate) when missing, non-executable, or failing `--check-runtime`. |
+| `GIT_GUARD_IDENTITY_WORKER_MODE` | `hooks/common/identity.sh`, `install.sh` | Set to `python` to force the legacy `uv` + `hooks/common/identity_worker.py` path instead of a compiled Rust worker binary during both verification and `install.sh` promotion gating. |
 | `GIT_GUARD_TEST_PAUSE_AFTER_RESOLVE` | `hooks/pre-commit` | **Test-only** seam (seconds to sleep after the version resolve). Never set it in real use. |
 
 Declared repository providers run after the explicit downstream and executable

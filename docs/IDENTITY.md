@@ -153,14 +153,19 @@ bounded run of the query differs:
   or `~/.local/share/git-guard/bin/git-guard-identity-worker.exe`), invoking it
   directly with no `uv` or Python runtime. An explicit
   `GIT_GUARD_IDENTITY_WORKER_BIN` that is missing or non-executable fails closed
-  (exit 3) and never falls back. When no compiled Rust binary is installed (or
+  (exit 3) and never falls back. The [installer](../install.sh) promotion gate
+  (`qa_verify_materialized_tree`) mirrors this exact worker selection: when a
+  Rust worker is selected, it runs `--check-runtime` on that binary directly
+  (admitting Rust-only hosts with no `uv`/Python and refusing promotion if the
+  selected Rust binary is missing or fails `--check-runtime`, even when Python
+  is installed). When no compiled Rust binary is installed (or
   when `GIT_GUARD_IDENTITY_WORKER_MODE=python` is set), Windows retains
   [`identity_worker.py`](../hooks/common/identity_worker.py), because an MSYS
   signal does not reach native descendants and a Job object needs its Win32
   calls; that fallback needs **uv and an already installed Python 3.10+**.
   Explicitly setting `GIT_GUARD_IDENTITY_WORKER_BIN` also lets POSIX hosts test
-  or select the compiled Rust supervisor while leaving the default POSIX route
-  on `gg_verify_native`.
+  or select the compiled Rust supervisor (and validates that binary during
+  install) while leaving the default POSIX route on `gg_verify_native`.
 
 #### Native route parity with the worker
 
@@ -234,8 +239,9 @@ Run `sh tests/run.sh identity_verify identity_hooks identity_worker identity_wor
 results, binary/argument preservation, output overflow and descendant cleanup;
 [`48-identity-worker-rust.t.sh`](../tests/48-identity-worker-rust.t.sh) runs the
 Rust crate's unit/containment tests, side-by-side differential parity against
-`identity_worker.py`, and interpreter-free `identity.sh` integration via
-`GIT_GUARD_IDENTITY_WORKER_BIN`.
+`identity_worker.py`, interpreter-free `identity.sh` integration via
+`GIT_GUARD_IDENTITY_WORKER_BIN`, and `install.sh` promotion-gate controls
+(Rust-only host admission and broken-Rust fail-closed rejection).
 Its synthetic signature backend proves orchestration only; `identity_verify`
 uses real throwaway SSH signatures for cryptographic positive/negative controls.
 Native Windows and Linux exercise their different containment implementations.

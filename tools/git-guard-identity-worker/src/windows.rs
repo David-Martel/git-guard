@@ -725,23 +725,52 @@ fn append_windows_arg(out: &mut Vec<u16>, arg: &OsStr) {
     out.push(u16::from(b'"'));
 }
 
-/// Build a safe `cmd.exe /d /s /c ""script.cmd" "arg1" ..."` command line.
+/// Append a single batch-safe quoted argument to a `cmd.exe /d /v:OFF /s /c`
+/// command line.
+///
+/// Caller has already verified via `validate_batch_arg` that `arg` contains no
+/// `"`, `\r`, `\n`, or `\0`. Splitting quoted spans around `%` as `"..."^%"..."`
+/// with doubled preceding backslashes prevents `cmd.exe` `%NAME%` expansion
+/// while preserving exact `CommandLineToArgvW` round-tripping for `.cmd`/`.bat`
+/// shims that forward `%*` to native executables.
+fn append_batch_arg(out: &mut Vec<u16>, arg: &OsStr) {
+    out.push(u16::from(b'"'));
+    let mut backslashes: usize = 0;
+    for unit in arg.encode_wide() {
+        if unit == u16::from(b'\\') {
+            backslashes += 1;
+        } else if unit == u16::from(b'%') {
+            for _ in 0..(backslashes * 2) {
+                out.push(u16::from(b'\\'));
+            }
+            backslashes = 0;
+            out.extend("\"^%\"".encode_utf16());
+        } else {
+            for _ in 0..backslashes {
+                out.push(u16::from(b'\\'));
+            }
+            backslashes = 0;
+            out.push(unit);
+        }
+    }
+    for _ in 0..(backslashes * 2) {
+        out.push(u16::from(b'\\'));
+    }
+    out.push(u16::from(b'"'));
+}
+
+/// Build a safe `cmd.exe /d /v:OFF /s /c ""script.cmd" "arg1" ..."` command line.
 ///
 /// Caller has already verified that `script` and every element of `args`
 /// contain no `"`, `\r`, `\n`, or `\0`.
 fn build_batch_cmdline(cmd_exe: &Path, script: &Path, args: &[OsString]) -> Vec<u16> {
     let mut out = Vec::new();
     append_windows_arg(&mut out, cmd_exe.as_os_str());
-    for token in [" /d /s /c \"", "\""] {
-        out.extend(token.encode_utf16());
-    }
-    out.extend(script.as_os_str().encode_wide());
-    out.push(u16::from(b'"'));
+    out.extend(" /d /v:OFF /s /c \"".encode_utf16());
+    append_batch_arg(&mut out, script.as_os_str());
     for arg in args {
         out.push(u16::from(b' '));
-        out.push(u16::from(b'"'));
-        out.extend(arg.encode_wide());
-        out.push(u16::from(b'"'));
+        append_batch_arg(&mut out, arg);
     }
     out.push(u16::from(b'"'));
     out.push(0);
@@ -781,6 +810,32 @@ mod tests {
         assert!(validate_batch_arg(OsStr::new("bad\"quote")).is_err());
         assert!(validate_batch_arg(OsStr::new("bad\rline")).is_err());
         assert!(validate_batch_arg(OsStr::new("bad\nline")).is_err());
+    }
+
+    #[test]
+    fn batch_cmdline_disables_delayed_expansion_and_neutralizes_percent_vars() {
+        let cmd_exe = Path::new(r"C:\Windows\System32\cmd.exe");
+        let script = Path::new(r"C:\dir\%USERNAME%\shim.cmd");
+        let args = vec![
+            OsString::from("%USERNAME%"),
+            OsString::from("100%USERNAME%x"),
+            OsString::from("--format=%H%x00%G?%x00%GS"),
+            OsString::from(r"C:\dir\%USERNAME%\tail\"),
+            OsString::from("!USERNAME!"),
+        ];
+        let encoded = build_batch_cmdline(cmd_exe, script, &args);
+        assert_eq!(
+            decode_cmdline(&encoded),
+            concat!(
+                r#"C:\Windows\System32\cmd.exe /d /v:OFF /s /c ""#,
+                r#""C:\dir\\"^%"USERNAME"^%"\shim.cmd""#,
+                r#" ""^%"USERNAME"^%"""#,
+                r#" "100"^%"USERNAME"^%"x""#,
+                r#" "--format="^%"H"^%"x00"^%"G?"^%"x00"^%"GS""#,
+                r#" "C:\dir\\"^%"USERNAME"^%"\tail\\""#,
+                r#" "!USERNAME!"""#,
+            )
+        );
     }
 
     #[test]
