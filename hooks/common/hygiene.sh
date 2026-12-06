@@ -1128,8 +1128,17 @@ hyg_drain() {
     if [ -e "$_gd/index.lock" ]; then
       echo "  keep   $_path  (locked: index.lock at removal; nothing removed)"; continue
     fi
-    if ! git worktree remove "$_path" >/dev/null 2>&1; then
-      echo "  keep   $_path  (git worktree remove refused)"; continue
+    if ! git worktree remove "$_path" > "$HYG_TMP/worktree-remove" 2>&1; then
+      # Git can remove the registration before returning an error. A later
+      # branch scan could mistake that checkout's branch for a stale branch.
+      _checkout=absent; _metadata=absent
+      if [ -e "$_path" ] || [ -L "$_path" ]; then _checkout=present; fi
+      if [ -e "$_gd" ] || [ -L "$_gd" ]; then _metadata=present; fi
+      hyg_say "git-guard hygiene drain: stopped after git worktree remove refused $_path"
+      hyg_say "  checkout=$_checkout metadata=$_metadata branch=${_br:-detached} tip=$_head bundle=${_bundle:--}"
+      sed 's/^/  git: /' "$HYG_TMP/worktree-remove" >&2
+      hyg_say '  Inspect the checkout and its Git registration before retrying. Remaining removals were withheld.'
+      return 1
     fi
     _wt_removed=1
     HYG_USE_WT_CACHE=0; HYG_WT_RAW=""; HYG_WT_ALL=""
