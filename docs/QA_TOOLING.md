@@ -264,6 +264,7 @@ no tool is required. The table shows where each reads its config.
 | shellcheck | `PATH` | none |
 | cargo | `PATH` | repo `rustfmt.toml` / `Cargo.toml` |
 | dotnet | `PATH` | repo `.editorconfig` |
+| clang-format | `PATH` | repo `.clang-format` (skips vendored trees when absent) |
 | Reserved-path inventory | bundled Rust source + `rustc` on Linux x64/ARM64; physical POSIX scan otherwise | external `NUKENUL_BIN` is never executed |
 
 A blocking mypy that fails shows its first 20 lines of output. When the only mypy
@@ -293,6 +294,7 @@ Files OWNED by this subsystem (all under `~/.git-hooks/common/` unless noted):
 | File | Role |
 |---|---|
 | `qa_gate.sh` | the QA engine (language gating, config, ast-grep, checks) |
+| `fleet_policy.sh` | changed-line fleet policy gate (`policy.python_min_version`, `policy.retired_vigil_ref`) |
 | `qa-gate.conf` | GLOBAL DEFAULT config (block/warn/off per check) |
 | `qa-sgconfig.yml` | ast-grep root config → points at the validated rule cache |
 | `qa-rules/` | VALIDATED rule cache (auto-rebuilt; see §4) |
@@ -331,6 +333,14 @@ is checked with `sg scan --rule <f>` and only copied if it parses. The cache is
 rebuilt automatically when a source `.yml` is newer than the stamp
 `qa-rules/.built-from`, or when the stamp names a different source directory.
 First build costs ~15-30 s once; steady-state commits pay nothing for it.
+
+[`qa_astgrep_staged_ids`](../hooks/common/qa_gate.sh) reads source blobs from the
+index and scans them in one batch under their original relative paths. This
+keeps path-based rules and strict whole-file checks intact on partially staged
+files. A failed scan blocks with a diagnostic. The [panic-set regression
+tests](../tests/08-panic-set.t.sh) exercise both directions of a worktree/index
+disagreement. See the [test review](ASTGREP_STAGED_REVIEW.json) for the exact
+reviewed source and test hashes.
 
 ### Classification (which rule blocks)
 - **BLOCK trio** (by ruleId): `avoid-static-mut`, `no-glob-reexport`,
@@ -460,6 +470,9 @@ rust.fmt=warn   rust.clippy=off
 python.ruff_check=block   python.ruff_format=warn   python.mypy=warn   python.basedpyright=warn
 shell.shellcheck=block
 csharp.format=warn
+cpp.clang_format=warn
+policy.python_min_version=block  # reject newly added Python <=3.12 floors/pins
+policy.retired_vigil_ref=block   # reject newly added retired vigil-paradigm / renamed vigil-* URLs
 powershell.astgrep=warn   powershell.psscriptanalyzer=warn
 validate.json=block   validate.yaml=warn
 largefile=warn   largefile_kb=5120
@@ -503,9 +516,8 @@ astgrep_autofix=on
 > `avoid-println` rewrites `println!(…)` → `tracing::info!(…)` and re-stages it.
 > In a repo that does NOT depend on `tracing`, that silently produces a
 > NON-COMPILING commit. Only enable per-repo where the fixes are known-safe.
-> When on, auto-fixed files are re-staged ONLY if they were fully staged before
-> the fix (partially-staged files are warned, never auto-added — so an unstaged
-> hunk is never swallowed into the commit).
+> When enabled, the fixer works on fully staged files. Partially staged files
+> keep their working copy and index entry and still receive staged-content checks.
 
 ---
 
@@ -828,8 +840,14 @@ pair, which makes every git command fail.
 A tip that is not an ancestor is preserved before anything is removed: it is
 pinned to a temporary ref, bundled, verified with `git bundle verify`, a
 `.sha256` file is written beside the bundle, and only then is the temporary ref
-deleted. If any of those steps fails, nothing is removed. Every branch is
-deleted with an atomic compare-and-delete of the exact tip that was checked
+deleted. If any of those steps fails, nothing is removed. When Git reports
+shallow history or cannot establish whether the repository is shallow, drain
+keeps any tip that needs preservation and does not create or reuse a bundle.
+A bundle made in a shallow clone can pass local verification and still omit
+parents needed for restore. Use a complete clone for bundle-dependent cleanup.
+Dry-run inspection and cleanup of exact ancestors remain available.
+
+Every branch is deleted with an atomic compare-and-delete of the checked tip
 (`git update-ref -d <ref> <tip>`), never `git branch -d`, which deletes whatever
 the branch points at now. An ancestor of the base needs no bundle; squash-merged
 work is deleted only after its bundle exists. Because a same-tip checkout does
@@ -842,7 +860,15 @@ scan fails. Right before a worktree is removed, its HEAD, branch, status
 are read again, and it is kept if anything changed since inspection. A branch
 whose upstream is gone but whose commits are not on the base is bundled and
 kept for its owner. Removal uses plain
-`git worktree remove`, never force. Remote branches are left to GitHub's
+`git worktree remove`, never force. A nonzero removal exit stops that drain
+before any subsequent checkout or branch deletion. Git can remove the
+registration while checkout files still exist. The failure log shows both
+paths' presence, Git's error, the branch tip and the bundle path when present.
+Completed removals remain in the sync ledger. Inspect and reconcile the failed
+checkout before retrying. The `hygiene_partial_remove` selector in
+[`tests/29-hygiene.t.sh`](../tests/29-hygiene.t.sh) injects refusals before and
+after deregistration and restores the preserved checkout from its bundle and
+known base. Remote branches are left to GitHub's
 `delete_branch_on_merge`. Missing worktree registrations (`prunable`) are only
 reported, because the drive may simply be offline.
 

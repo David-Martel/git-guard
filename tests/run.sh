@@ -197,6 +197,7 @@ t_case_reserved_path_nested_scope
 t_case_preserve_exemption
 t_case_gate_controls
 t_case_hygiene
+t_case_hygiene_partial_remove
 t_case_sync
 t_case_sync_remove
 t_case_windows_ssh_adapter
@@ -209,6 +210,7 @@ t_case_posix_tool_path
 t_case_secret_scan_diff_parsing
 t_case_heredoc_pipe_window
 t_case_workflow_fork_guard
+t_case_fleet_policy
 "
 
 # --- ORPHAN GUARD: every defined case must be listed above -------------------

@@ -34,6 +34,13 @@
 #   * when `git worktree list` itself fails (a broken GIT_CONFIG_* env), the
 #     refusal also prints git's own error; positive control without it.
 #   * `hygiene.sh defaults` sets global defaults only when unset.
+#   * Multi-file squash merges (adds, modifies, deletes, spaces in filenames)
+#     are judged content-equivalent in O(1) git invocations (<= 6 calls inside
+#     hyg_integrated for 25 files); a single diverged file or a C-quoted
+#     control-char filename refuses content-equivalence.
+#   * `hygiene.sh report` runs `git worktree list` once (not 3 times) and
+#     `git config` at most once while still reporting live, exempt, and stale
+#     entries accurately.
 # shellcheck shell=sh
 
 # t_hyg_repo — a repo with one commit on main pushed to a bare origin, and
@@ -91,6 +98,103 @@ t_hyg_sha256() {
   if have sha256sum; then sha256sum "$1" | awk '{print $1}'
   else shasum -a 256 "$1" 2>/dev/null | awk '{print $1}'
   fi
+}
+
+# Protects: custody of checkout files, branch tips and recovery bundles.
+# Detects: drain continuing after Git refuses or partially removes a worktree.
+# Needs: Git, sh and a SHA-256 tool. The refusal affects only a scratch repo.
+# Breadcrumb: hooks/common/hygiene.sh, hyg_drain.
+t_case_hygiene_partial_remove() {
+  t_begin "29 worktree removal failure stops drain"
+  hyg_had_gcg="${GIT_CONFIG_GLOBAL+x}"
+  hyg_old_gcg="${GIT_CONFIG_GLOBAL-}"
+  export GIT_CONFIG_GLOBAL="$GG_T_TMPROOT/partial-global"
+  : > "$GIT_CONFIG_GLOBAL"
+  t_hyg_partial_remove_body
+  if [ -n "$hyg_had_gcg" ]; then GIT_CONFIG_GLOBAL="$hyg_old_gcg"; export GIT_CONFIG_GLOBAL
+  else unset GIT_CONFIG_GLOBAL; fi
+}
+
+t_hyg_partial_remove_body() {
+  real_git="$(command -v git)"
+  shim="$GG_T_TMPROOT/partial-shim"
+  mkdir -p "$shim"
+  cat > "$shim/git" <<'EOF'
+#!/bin/sh
+if [ "$#" -eq 3 ] && [ "$1" = worktree ] && [ "$2" = remove ]; then
+  case "$3" in
+  */02-refusal)
+    if [ "$PARTIAL_STAGE" = after ]; then
+      git_dir="$("$PARTIAL_REAL_GIT" -C "$3" rev-parse --absolute-git-dir)" || exit 99
+      mv "$git_dir" "$PARTIAL_REGISTRATION" || exit 99
+    fi
+    printf 'fixture worktree removal refused\n' >&2
+    exit 31 ;;
+  esac
+fi
+exec "$PARTIAL_REAL_GIT" "$@"
+EOF
+  chmod +x "$shim/git"
+  for stage in before after; do
+    repo="$(t_hyg_repo)" &&
+      t_hyg_branch "$repo" candidate &&
+      tip="$(git -C "$repo" rev-parse refs/heads/candidate)" &&
+      git -C "$repo" cherry-pick --no-commit "$tip" &&
+      git -C "$repo" commit -q -m 'squash candidate' &&
+      git -C "$repo" push -q origin main &&
+      git -C "$repo" branch stale &&
+      git -C "$repo" worktree add -qb complete "$repo/../01-complete-$stage" &&
+      fixture="$(mktemp -d "$GG_T_TMPROOT/partial-$stage.XXXXXX")" &&
+      git -C "$repo" worktree add -q "$fixture/02-refusal" candidate &&
+      git -C "$repo" worktree add -qb held "$fixture/03-held" &&
+      git -C "$repo" config hygiene.preserveDir "$fixture/preserve" || {
+        t_fail "could not create partial removal fixture ($stage)"; continue;
+      }
+
+    records="$fixture/removals"
+    : > "$records"
+    rc=0
+    ( cd "$repo" && PATH="$shim:$PATH" PARTIAL_REAL_GIT="$real_git" PARTIAL_STAGE="$stage" \
+        PARTIAL_REGISTRATION="$fixture/registration" GIT_GUARD_DRAIN_RECORDS="$records" \
+        sh "$GG_ROOT/hooks/common/hygiene.sh" drain --apply > "$fixture/drain.log" 2>&1 ) || rc=$?
+    t_expect_rc 1 "$rc" "drain stops after a worktree refusal ($stage)"
+    grep -Fq 'fixture worktree removal refused' "$fixture/drain.log" &&
+      grep -Fq '02-refusal' "$fixture/drain.log" &&
+      t_ok "drain reports Git's refusal and names the affected worktree ($stage)" ||
+      t_fail "drain omitted Git's refusal or checkout path ($stage)"
+    [ "$(git -C "$repo" rev-parse -q --verify refs/heads/candidate)" = "$tip" ] &&
+      [ -f "$fixture/02-refusal/candidate.txt" ] &&
+      [ -d "$fixture/03-held" ] &&
+      git -C "$repo" show-ref --verify --quiet refs/heads/stale &&
+      t_ok "failed and subsequent candidates remain in custody ($stage)" ||
+      t_fail "drain lost a checkout or deleted a held branch ($stage)"
+    [ ! -d "$repo/../01-complete-$stage" ] &&
+      grep -Fq "01-complete-$stage" "$records" &&
+      ! grep -Eq '02-refusal|03-held' "$records" &&
+      t_ok "drain records the completed removal only ($stage)" ||
+      t_fail "drain did not distinguish completed removal from refusal ($stage)"
+    if [ "$stage" = after ]; then
+      [ -d "$fixture/registration" ] &&
+        git -C "$repo" worktree list --porcelain > "$fixture/remaining" &&
+        ! grep -Fq '02-refusal' "$fixture/remaining" &&
+        t_ok "fixture reproduces deregistration with checkout files remaining" ||
+        t_fail "fixture did not reproduce partial deregistration"
+      grep -Fq 'checkout=present metadata=absent' "$fixture/drain.log" ||
+        t_fail "drain did not report the partial removal state"
+    else
+      grep -Fq 'checkout=present metadata=present' "$fixture/drain.log" ||
+        t_fail "drain did not report the intact checkout and metadata"
+    fi
+    bfile="$(find "$fixture/preserve" -type f -name '*.bundle' -print)"
+    [ -f "$bfile" ] && [ -f "$bfile.sha256" ] &&
+      [ "$(awk '{print $1}' "$bfile.sha256")" = "$(t_hyg_sha256 "$bfile")" ] &&
+      git init -q --bare "$fixture/restored.git" &&
+      git -C "$fixture/restored.git" fetch -q "$repo" refs/heads/main:refs/heads/main &&
+      git -C "$fixture/restored.git" bundle unbundle "$bfile" >/dev/null &&
+      [ "$(git -C "$fixture/restored.git" show "$tip:candidate.txt")" = candidate ] &&
+      t_ok "preserved bundle restores the exact checkout content ($stage)" ||
+      t_fail "missing or unrestorable exact-tip bundle ($stage)"
+  done
 }
 
 # t_hyg_fc_repo — a hygiene repo with two commits on main and three branches
@@ -168,6 +272,49 @@ t_hyg_fail_closed() {
   return 0
 }
 
+# Protects: a clean non-ancestor worktree and its exact branch tip.
+# Detects: drain treating a bundle from a shallow object store as recoverable.
+# Needs: Git with shallow cloning and a local fixture with a squash-equivalent branch.
+# Breadcrumb: hooks/common/hygiene.sh, hyg_preserve.
+t_hyg_shallow_preservation_case() (
+  mode=$1
+  fixture=$(mktemp -d "$GG_T_TMPROOT/shallow-preserve.XXXXXX") || exit 1
+  source=$(t_hyg_repo) || exit 1
+  git -C "$source" commit -q --allow-empty -m older &&
+    git -C "$source" commit -q --allow-empty -m shared &&
+    t_hyg_branch "$source" candidate || exit 1
+  tip=$(git -C "$source" rev-parse refs/heads/candidate) || exit 1
+  git -C "$source" commit -q --allow-empty -m advance-main &&
+    git -C "$source" cherry-pick "$tip" >/dev/null || exit 1
+
+  repo="$fixture/repo"
+  checkout="$fixture/worktree"
+  preserve="$fixture/bundles"
+  if [ "$mode" = shallow ]; then set -- --depth 3; else set --; fi
+  git clone -q --no-local --no-single-branch -b main "$@" "$source" "$repo" &&
+    git -C "$repo" config core.hooksPath "$GG_T_TMPROOT/no-hooks" &&
+    git -C "$repo" config hygiene.drainMinAgeMinutes 0 &&
+    git -C "$repo" config hygiene.preserveDir "$preserve" &&
+    git -C "$repo" worktree add -q -b candidate "$checkout" origin/candidate || exit 1
+  [ "$(git -C "$repo" rev-parse refs/heads/candidate)" = "$tip" ] || exit 1
+  shallow=$(git -C "$repo" rev-parse --is-shallow-repository) || exit 1
+  case "$mode:$shallow" in shallow:true|complete:false) : ;; *) exit 1 ;; esac
+  ( cd "$repo" && sh "$GG_ROOT/hooks/common/hygiene.sh" drain --dry-run ) > "$fixture/plan" 2>&1 ||
+    exit 1
+  grep -Fq 'candidate, patch-equivalent' "$fixture/plan" || { cat "$fixture/plan" >&2; exit 1; }
+  ( cd "$repo" && sh "$GG_ROOT/hooks/common/hygiene.sh" drain --apply ) > "$fixture/apply" 2>&1 ||
+    exit 1
+
+  if [ "$mode" = shallow ]; then
+    grep -Fq 'shallow history' "$fixture/apply" && [ -d "$checkout" ] && [ ! -e "$preserve" ] &&
+      [ "$(git -C "$repo" rev-parse refs/heads/candidate)" = "$tip" ] ||
+      { cat "$fixture/apply" >&2; exit 1; }
+  else
+    [ ! -d "$checkout" ] && ! git -C "$repo" show-ref --verify --quiet refs/heads/candidate &&
+      grep -Fq 'bundle:' "$fixture/apply" || { cat "$fixture/apply" >&2; exit 1; }
+  fi
+)
+
 t_case_hygiene() {
   t_begin "29 backlog hygiene limits (new-branch push gate, warn, drain)"
   hyg_had_gcg="${GIT_CONFIG_GLOBAL+x}"
@@ -176,6 +323,12 @@ t_case_hygiene() {
   : > "$GIT_CONFIG_GLOBAL"
   export GIT_CONFIG_GLOBAL
   t_hyg_body
+  t_hyg_shallow_preservation_case shallow \
+    && t_ok "drain keeps the shallow checkout and exact ref without writing a bundle" \
+    || t_fail "shallow bundle-dependent drain did not preserve custody"
+  t_hyg_shallow_preservation_case complete \
+    && t_ok "drain preserves and retires the same exact checkout from complete history" \
+    || t_fail "complete-history positive control did not drain the equivalent checkout"
   if [ -n "$hyg_had_gcg" ]; then GIT_CONFIG_GLOBAL="$hyg_old_gcg"; export GIT_CONFIG_GLOBAL
   else unset GIT_CONFIG_GLOBAL; fi
 }
@@ -843,6 +996,169 @@ EOF
     || t_fail "defaults did not seed vigil.operator-build/"
   [ -z "$(gget gc.worktreePruneExpire)" ] && t_ok "defaults leaves gc.worktreePruneExpire alone" \
     || t_fail "defaults changed gc.worktreePruneExpire"
+
+  # --- O(1) squash integration and report fork-count guards ----------------
+  # Protects: O(1) git invocations in hyg_integrated and single worktree-list /
+  # config reads in hyg_report (the old 2*N per-file ls-tree loop spawned 50+
+  # git processes on a 25-file squash merge, and report ran worktree list 3x).
+  # Breadcrumb: hooks/common/hygiene.sh, hyg_integrated, hyg_measure, hyg_report.
+  r14="$(t_hyg_repo)" || { t_fail "fixture r14"; return 0; }
+  (
+    cd "$r14" || exit 1
+    printf 'base-mod\n' > keep-mod.txt
+    printf 'to-delete\n' > del-me.txt
+    git add keep-mod.txt del-me.txt && git commit -q -m "seed base files" || exit 1
+    git push -q origin main 2>/dev/null || exit 1
+
+    # 25-file 2-commit branch (adds, modifies, deletes, spaces in filenames).
+    # Two commits ensure `git cherry` sees '+' and cannot shortcut as
+    # patch-equivalent, forcing the squash content-equivalent path.
+    git checkout -q -b sq25 || exit 1
+    mkdir -p "dir with space"
+    printf 'modified on branch\n' > keep-mod.txt
+    git rm -q del-me.txt || exit 1
+    printf 'spaced content\n' > "dir with space/file name.txt"
+    i=1
+    while [ "$i" -le 10 ]; do
+      printf 'part1-%s\n' "$i" > "batch1_$i.txt"
+      i=$((i + 1))
+    done
+    git add -A && git commit -q -m "sq25 part 1" || exit 1
+    i=1
+    while [ "$i" -le 12 ]; do
+      printf 'part2-%s\n' "$i" > "batch2_$i.txt"
+      i=$((i + 1))
+    done
+    git add -A && git commit -q -m "sq25 part 2" || exit 1
+
+    # Advance main with an unrelated commit, then squash-merge sq25 onto main.
+    git checkout -q main || exit 1
+    printf 'unrelated\n' > main-only.txt
+    git add main-only.txt && git commit -q -m "unrelated main commit" || exit 1
+    git merge -q --squash sq25 >/dev/null 2>&1 && git commit -q -m "squash sq25" || exit 1
+    git push -q origin main sq25 2>/dev/null || exit 1
+    git branch -q --set-upstream-to=origin/sq25 sq25 || exit 1
+    git push -q origin --delete sq25 2>/dev/null || exit 1
+    git fetch -q --prune origin || exit 1
+  ) || t_fail "could not build the r14 25-file squash fixture"
+  if git -C "$r14" merge-base --is-ancestor sq25 origin/main; then
+    t_fail "fixture r14: sq25 is an ancestor of origin/main"
+  elif ! git -C "$r14" cherry origin/main sq25 | grep -q '^+'; then
+    t_fail "fixture r14: sq25 is patch-equivalent (squash path would not run)"
+  else
+    t_ok "fixture r14: sq25 is a 25-file 2-commit squash merge (neither ancestor nor patch-equivalent)"
+  fi
+
+  git_shim="$GG_T_TMPROOT/hyg-git-shim"
+  git_log="$GG_T_TMPROOT/hyg-git-calls.log"
+  real_git="$(command -v git)"
+  mkdir -p "$git_shim"
+  cat > "$git_shim/git" <<'EOF'
+#!/bin/sh
+printf '%s\n' "$*" >> "$HYG_TEST_GIT_LOG"
+exec "$HYG_TEST_REAL_GIT" "$@"
+EOF
+  chmod +x "$git_shim/git"
+
+  : > "$git_log"
+  ( cd "$r14" && PATH="$git_shim:$PATH" HYG_TEST_REAL_GIT="$real_git" HYG_TEST_GIT_LOG="$git_log" \
+      sh "$hyg" drain --dry-run >"$log" 2>&1 ); rc=$?
+  t_expect_rc 0 "$rc" "25-file squash drain --dry-run exits 0"
+  if grep -q 'would remove branch sq25  (content-equivalent)' "$log"; then
+    t_ok "25-file squash branch (adds, modifies, deletes, spaces) judged content-equivalent"
+  else
+    t_fail "25-file squash branch not judged content-equivalent ($(grep 'sq25' "$log" || true))"
+  fi
+  integ_calls="$(grep -Ec '(^| )(merge-base|cherry|diff-tree|ls-tree|diff)( |$)' "$git_log" || true)"
+  ls_tree_calls="$(grep -Ec '(^| )ls-tree( |$)' "$git_log" || true)"
+  if [ "$integ_calls" -le 6 ] && [ "$ls_tree_calls" -eq 0 ]; then
+    t_ok "hyg_integrated ran in O(1) git calls for 25 files (calls=$integ_calls, ls-tree=$ls_tree_calls)"
+  else
+    t_fail "hyg_integrated did not run in O(1) git calls (calls=$integ_calls, ls-tree=$ls_tree_calls, want <=6 and 0)"
+  fi
+
+  # Negative control 1: diverge 1 of the 25 files on main -> must NOT be integrated.
+  (
+    cd "$r14" || exit 1
+    printf 'diverged byte\n' > batch2_12.txt
+    git add batch2_12.txt && git commit -q -m "diverge 1 file" || exit 1
+    git push -q origin main 2>/dev/null || exit 1
+  ) || t_fail "could not diverge 1 file in r14"
+  ( cd "$r14" && sh "$hyg" drain --dry-run >"$log" 2>&1 ); rc=$?
+  t_expect_rc 0 "$rc" "diverged 25-file drain --dry-run exits 0"
+  if grep 'branch sq25 ' "$log" | grep -q 'unique commits' && ! grep 'branch sq25 ' "$log" | grep -q 'content-equivalent'; then
+    t_ok "negative control: diverging 1 of 25 files refuses content-equivalence"
+  else
+    t_fail "negative control: 1 diverged file still judged integrated ($(grep 'sq25' "$log" || true))"
+  fi
+
+  # Negative control 2: C-quoted control-char filename (tab) built via plumbing
+  # so it runs identically on Linux and Windows NTFS. Even when branch and base
+  # hold the exact same blob at the C-quoted path, integration stays unproven.
+  (
+    cd "$r14" || exit 1
+    mb_sha="$(git rev-parse HEAD)"
+    tab_ch="$(printf '\t')"
+    b_ctrl="$(printf 'ctrl-data\n' | git hash-object -w --stdin)"
+    b_norm="$(printf 'norm-data\n' | git hash-object -w --stdin)"
+    t_c1="$({ git ls-tree "$mb_sha"; printf '100644 blob %s%shas%stab.txt\n' "$b_ctrl" "$tab_ch" "$tab_ch"; } | git mktree)"
+    c_c1="$(printf 'add tab path\n' | git commit-tree "$t_c1" -p "$mb_sha")"
+    t_c2="$({ git ls-tree "$t_c1"; printf '100644 blob %s%sctrl-peer.txt\n' "$b_norm" "$tab_ch"; } | git mktree)"
+    c_c2="$(printf 'add peer path\n' | git commit-tree "$t_c2" -p "$c_c1")"
+    git update-ref refs/heads/sq-ctrl "$c_c2" || exit 1
+    # Advance origin/main with a single commit carrying the identical tree t_c2
+    # plus one extra file so sq-ctrl is neither ancestor nor patch-equivalent.
+    b_extra="$(printf 'extra\n' | git hash-object -w --stdin)"
+    t_main="$({ git ls-tree "$t_c2"; printf '100644 blob %s%sctrl-main.txt\n' "$b_extra" "$tab_ch"; } | git mktree)"
+    c_main="$(printf 'squash ctrl onto main\n' | git commit-tree "$t_main" -p "$mb_sha")"
+    git update-ref refs/remotes/origin/main "$c_main" || exit 1
+    git push -q origin sq-ctrl 2>/dev/null || exit 1
+    git branch -q --set-upstream-to=origin/sq-ctrl sq-ctrl || exit 1
+    git push -q origin --delete sq-ctrl 2>/dev/null || exit 1
+    git fetch -q --prune origin || exit 1
+    # Re-pin origin/main to c_main (fetch above pulled origin's older main).
+    git update-ref refs/remotes/origin/main "$c_main" || exit 1
+  ) || t_fail "could not build C-quoted control-char fixture in r14"
+  ( cd "$r14" && sh "$hyg" drain --dry-run >"$log" 2>&1 ); rc=$?
+  t_expect_rc 0 "$rc" "C-quoted control-char drain --dry-run exits 0"
+  if grep 'branch sq-ctrl ' "$log" | grep -q 'unique commits' && ! grep 'branch sq-ctrl ' "$log" | grep -q 'content-equivalent'; then
+    t_ok "negative control: C-quoted control-char filename refuses content-equivalence"
+  else
+    t_fail "negative control: C-quoted control-char filename judged integrated ($(grep 'sq-ctrl' "$log" || true))"
+  fi
+
+  # Report fork-count assertion: `git worktree list` runs once (old code: 3x)
+  # and `git config` at most once (old code: 8+), with live, exempt, and stale
+  # items still reported accurately.
+  r15="$(t_hyg_repo)" || { t_fail "fixture r15"; return 0; }
+  git -C "$r15" config hygiene.exemptLockPrefix "vigil.fleet-build/"
+  git -C "$r15" worktree add -q -b rep-live "$wtp/rep-live" >/dev/null 2>&1 || t_fail "worktree add rep-live"
+  git -C "$r15" worktree add -q -b rep-exempt "$wtp/rep-exempt" >/dev/null 2>&1 || t_fail "worktree add rep-exempt"
+  git -C "$r15" worktree lock --reason "vigil.fleet-build/pin" "$wtp/rep-exempt"
+  git -C "$r15" branch rep-stale
+  : > "$git_log"
+  ( cd "$r15" && PATH="$git_shim:$PATH" HYG_TEST_REAL_GIT="$real_git" HYG_TEST_GIT_LOG="$git_log" \
+      sh "$hyg" report >"$log" 2>&1 ); rc=$?
+  t_expect_rc 0 "$rc" "hygiene report exits 0 under git fork-counter shim"
+  wt_list_calls="$(grep -c '^worktree list ' "$git_log" || true)"
+  cfg_calls="$(grep -c '^config ' "$git_log" || true)"
+  if [ "$wt_list_calls" -eq 1 ]; then
+    t_ok "hygiene report invokes git worktree list exactly once (got $wt_list_calls)"
+  else
+    t_fail "hygiene report invoked git worktree list $wt_list_calls times (want 1)"
+  fi
+  if [ "$cfg_calls" -le 1 ]; then
+    t_ok "hygiene report invokes git config at most once (got $cfg_calls)"
+  else
+    t_fail "hygiene report invoked git config $cfg_calls times (want <= 1)"
+  fi
+  if grep -q 'rep-live' "$log" && grep -q '\[exempt\].*rep-exempt' "$log" && grep -q 'rep-stale' "$log"; then
+    t_ok "hygiene report still lists live, exempt, and stale items accurately"
+  else
+    t_fail "hygiene report missed live, exempt, or stale items"
+  fi
+  git -C "$r15" worktree unlock "$wtp/rep-exempt"
+  gg_rmrepo "$r14"; gg_rmrepo "$r15"
 
   rm -f "$log"
   gg_rmrepo "$r"; gg_rmrepo "$r2"
