@@ -28,6 +28,8 @@
 set -u
 
 mandate_dir="$(cd "$(dirname "$0")" && pwd -P)"
+# Never inherited: only mandate_limit_init in this run may set it.
+mandate_limit_ready=0
 
 # mandate_git ARGS...: git under the scanner's deadline. mandate_scan.py bounds every git
 # it runs by GIT_GUARD_MANDATE_TIMEOUT (default 300 s), and so does this prefilter: a
@@ -49,6 +51,10 @@ mandate_git() {
 # positive number of seconds as mandate_scan.py requires, and a timeout(1) that accepts
 # -k to enforce it. Either missing is a TOOL ERROR: git never runs unbounded.
 mandate_limit_init() {
+  # Once per run: the staged route and the scanner route both need it, and the
+  # timeout(1) probe below is a process start each time (the variable cannot
+  # change in between).
+  [ "$mandate_limit_ready" = 1 ] && return 0
   mandate_limit="${GIT_GUARD_MANDATE_TIMEOUT:-300}"
   # Shell builtins only (pre-commit can run under a minimal PATH): digits with at most
   # one dot, and at least one non-zero digit, so 0, 0.0 and 00 are refused.
@@ -66,6 +72,7 @@ mandate_limit_init() {
     printf '%s\n' "git-guard mandate TOOL ERROR [timeout]: timeout(1) with -k is required to bound git by GIT_GUARD_MANDATE_TIMEOUT" >&2
     exit 2
   fi
+  mandate_limit_ready=1
 }
 
 # mandate_pushed_baselines: read a pre-push ref list on stdin and print every pushed
