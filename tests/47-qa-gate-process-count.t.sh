@@ -115,6 +115,59 @@ x$.sh'
     t_ok "shell extension filter equals grep -E for every gate ERE ($(wc -l < "$gg_pc_tmp/eres" | tr -d ' ')) and fallback EREs"
   else t_fail "shell extension filter differs from grep -E, or a gate ERE did not take the shell path"; fi
 
+  # ---- bare alternation outside parentheses must refuse fast suffix path -----
+  # EREs like `\.py|sh$` mean `(\.py)|(sh$)`, NOT `\.(py|sh)$`. The suffix
+  # parser must refuse bare top-level alternation so qa_staged_match falls back
+  # to grep -E and produces identical output; valid grouped `\.(py|sh)$` stays
+  # on the zero-grep fast path.
+  : > "$gg_pc_log"
+  gg_pc_real_grep="$(command -v grep)"
+  if (
+    # shellcheck disable=SC1090  # extracted from qa_gate.sh at run time
+    . "$gg_pc_lib" || exit 9
+    QA_STAGED="$gg_pc_names"
+    gg_pc_bad=0
+    for gg_pc_ere in '\.py|sh$' '\.py|sh"?$' '\.py$|foo' '\.py|(sh)$' '\.(py)|sh$' '\.(py)|(sh)$' 'foo|\.(py|sh)$'; do
+      if qa_ere_suffixes "$gg_pc_ere"; then
+        printf '  qa_ere_suffixes wrongly accepted bare alternation ERE: %s\n' "$gg_pc_ere" >&2
+        gg_pc_bad=1
+      fi
+      gg_pc_got="$(PATH="$gg_pc_tmp/bin:$PATH" qa_staged_match "$gg_pc_ere")"
+      gg_pc_exp="$(printf '%s\n' "$QA_STAGED" | "$gg_pc_real_grep" -E "$gg_pc_ere" || true)"
+      if [ "$gg_pc_got" != "$gg_pc_exp" ]; then
+        printf '  bare alternation output differs from grep -E for %s\n' "$gg_pc_ere" >&2
+        gg_pc_bad=1
+      fi
+    done
+    gg_pc_bare_greps="$("$gg_pc_real_grep" -c '^grep ' "$gg_pc_log" 2>/dev/null || true)"
+    [ "$gg_pc_bare_greps" -eq 7 ] || {
+      printf '  expected 7 fallback grep calls for bare alternation EREs, got %s\n' "$gg_pc_bare_greps" >&2
+      gg_pc_bad=1
+    }
+    # Positive control: valid grouped alternation stays on the zero-grep fast path.
+    : > "$gg_pc_log"
+    if ! qa_ere_suffixes '\.(py|sh)$'; then
+      printf '  qa_ere_suffixes wrongly rejected valid grouped ERE\n' >&2
+      gg_pc_bad=1
+    fi
+    gg_pc_got="$(PATH="$gg_pc_tmp/bin:$PATH" qa_staged_match '\.(py|sh)$')"
+    gg_pc_exp="$(printf '%s\n' "$QA_STAGED" | "$gg_pc_real_grep" -E '\.(py|sh)$' || true)"
+    [ "$gg_pc_got" = "$gg_pc_exp" ] || {
+      printf '  valid grouped ERE output differs from grep -E\n' >&2
+      gg_pc_bad=1
+    }
+    gg_pc_fast_greps="$("$gg_pc_real_grep" -c '^grep ' "$gg_pc_log" 2>/dev/null || true)"
+    [ "$gg_pc_fast_greps" -eq 0 ] || {
+      printf '  expected 0 grep calls for valid grouped ERE, got %s\n' "$gg_pc_fast_greps" >&2
+      gg_pc_bad=1
+    }
+    exit "$gg_pc_bad"
+  ); then
+    t_ok "bare top-level alternation refuses fast suffix path (7 grep fallbacks, exact grep -E match); grouped form uses 0 greps"
+  else
+    t_fail "bare top-level alternation was not refused or differed from grep -E"
+  fi
+
   # ---- docs-only commit ---------------------------------------------------
   # QA_SKIP_NUL=1 as hooks/pre-commit passes it: nul-cleanup runs before the
   # gate there and is counted by categories 22, 26 and 46, not here.

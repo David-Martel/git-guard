@@ -120,6 +120,68 @@ GG_VIS_GIT
     diff "$gg_vis_tmp/walk.sorted" "$gg_vis_tmp/fallback.sorted" >&2
   fi
 
+  # A listing that exits 0 after printing a warning (e.g. git ls-files skipping
+  # an unreadable directory under --others) must NOT mark inventory complete; it
+  # must fall back to the walk with WARN_VISIBLE_INVENTORY.
+  cat > "$gg_vis_tmp/bin/git" <<GG_VIS_GIT_WARN
+#!/bin/sh
+case " \$* " in *" --others "*) echo "warning: could not open directory 'locked/': Permission denied" >&2 ;; esac
+exec "$gg_vis_real_git" "\$@"
+GG_VIS_GIT_WARN
+  chmod +x "$gg_vis_tmp/bin/git"
+  gg_vis_run "$r" "$gg_vis_tmp/warn-fallback.log" PATH="$gg_vis_tmp/bin:$PATH"; gg_vis_wfb_rc=$?
+  grep -v "^WARN_VISIBLE_INVENTORY:\|^warning: could not open directory\|^INVENTORY_" "$gg_vis_tmp/warn-fallback.log" | LC_ALL=C sort > "$gg_vis_tmp/warn-fallback.sorted"
+  if [ "$gg_vis_wfb_rc" = "$gg_vis_walk_rc" ] && grep -q '^WARN_VISIBLE_INVENTORY:' "$gg_vis_tmp/warn-fallback.log" &&
+    cmp -s "$gg_vis_tmp/warn-fallback.sorted" "$gg_vis_tmp/walk.sorted"; then
+    t_ok "zero-exit listing warning falls back to the walk instead of marking inventory complete"
+  else
+    t_fail "zero-exit listing warning did not fall back cleanly (rc=$gg_vis_wfb_rc)"
+    diff "$gg_vis_tmp/walk.sorted" "$gg_vis_tmp/warn-fallback.sorted" >&2
+  fi
+  rm -f "$gg_vis_tmp/bin/git"
+
+  # Inaccessible tracked metadata on the regular Git-visible inventory path:
+  # `$null` is indexable on Windows too. When `stat` reports Permission denied
+  # (not ENOENT) for a tracked reserved path, --visible-candidates must refuse
+  # to collapse inaccessible metadata into missing and must trigger fallback;
+  # when the same path is genuinely missing on disk, the fast path succeeds.
+  r_meta="$(gg_mktemp_repo)" || { t_fail "cannot create metadata fixture repository"; gg_rmrepo "$r"; rm -rf "$gg_vis_tmp"; return; }
+  mkdir -p "$r_meta/locked"
+  # shellcheck disable=SC2016  # $null is a literal reserved filename
+  printf 'data\n' > "$r_meta/locked/\$null"
+  # shellcheck disable=SC2016  # $null is a literal reserved filename
+  git -C "$r_meta" add 'locked/$null'
+  # shellcheck disable=SC2016  # $null is a literal reserved filename
+  rm -f "$r_meta/locked/\$null"
+  # Positive control: genuinely missing tracked reserved path stays on fast path.
+  gg_vis_run "$r_meta" "$gg_vis_tmp/meta-missing.log" PATH="$gg_vis_tmp/bin:$PATH"; gg_vis_mm_rc=$?
+  if [ "$gg_vis_mm_rc" = 0 ] && ! grep -q '^WARN_VISIBLE_INVENTORY:' "$gg_vis_tmp/meta-missing.log"; then
+    t_ok "genuinely missing tracked \$null stays on fast Git-visible path without fallback"
+  else
+    t_fail "genuinely missing tracked \$null triggered unexpected failure or fallback (rc=$gg_vis_mm_rc)"
+  fi
+  # Negative test: stat reports Permission denied (inaccessible metadata).
+  gg_vis_real_stat="$(command -v stat)"
+  cat > "$gg_vis_tmp/bin/stat" <<GG_VIS_STAT
+#!/bin/sh
+for gg_vis_a do
+  case "\$gg_vis_a" in */locked/'\$null')
+    printf "stat: cannot stat '%s': Permission denied\n" "\$gg_vis_a" >&2
+    exit 1 ;;
+  esac
+done
+exec "$gg_vis_real_stat" "\$@"
+GG_VIS_STAT
+  chmod +x "$gg_vis_tmp/bin/stat"
+  gg_vis_run "$r_meta" "$gg_vis_tmp/meta-denied.log" PATH="$gg_vis_tmp/bin:$PATH"; gg_vis_md_rc=$?
+  rm -f "$gg_vis_tmp/bin/stat"
+  if grep -q '^WARN_VISIBLE_INVENTORY:' "$gg_vis_tmp/meta-denied.log"; then
+    t_ok "inaccessible tracked metadata (Permission denied) triggers fallback instead of silent skip"
+  else
+    t_fail "inaccessible tracked metadata was silently skipped without fallback (rc=$gg_vis_md_rc)"
+  fi
+  gg_rmrepo "$r_meta"
+
   # Tracked content needs `git add` of reserved names, which Git for Windows
   # refuses; these cases run on Linux/WSL (and in both CI Linux jobs).
   if gg_is_windows; then
@@ -187,6 +249,95 @@ GG_VIS_GIT
     ! grep -qF "$r/aux/nul" "$gg_vis_tmp/visible.log"; then
     t_ok "reserved-named gitlink and nested repository reported as PRESERVED_SCOPE, contents untouched"
   else t_fail "reserved-named gitlink or nested repository not treated as a preserved scope"; fi
+  if ! grep -q '^WARN_VISIBLE_INVENTORY:' "$gg_vis_tmp/visible.log"; then
+    t_ok "normal readable tracked fixture stays on fast Git-visible path (no fallback)"
+  else t_fail "normal readable tracked fixture fell back unexpectedly"; fi
+
+  # Inaccessible directory on the REGULAR Git-visible inventory path (non-root
+  # POSIX): chmod 000, chmod 400 (git ls-files exits 0 with empty stderr!), and
+  # ignored+force-added chmod 000/100 (git ls-files skips ignored dir with empty
+  # stderr!). Every one must fail closed like the physical walk (exit 1 via
+  # WARN_VISIBLE_INVENTORY -> walk -> --index-reserved -> ERROR_WORKER).
+  if [ "$(id -u)" != 0 ]; then
+    r_lock="$(gg_mktemp_repo)" || { t_fail "cannot create locked fixture repository"; gg_rmrepo "$r"; rm -rf "$gg_vis_tmp"; return; }
+    mkdir -p "$r_lock/locked"
+    printf 'secret\n' > "$r_lock/locked/nul.txt"
+    git -C "$r_lock" add locked/nul.txt
+
+    # 1. chmod 000 on non-ignored directory holding tracked reserved file.
+    chmod 000 "$r_lock/locked"
+    gg_vis_run "$r_lock" "$gg_vis_tmp/lock000.vis.log" PATH="$gg_vis_tmp/bin:$PATH"; gg_vis_l000_rc=$?
+    gg_vis_run "$r_lock" "$gg_vis_tmp/lock000.walk.log" GIT_GUARD_NUL_SCAN=walk PATH="$gg_vis_tmp/bin:$PATH"; gg_vis_l000_wrc=$?
+    chmod 755 "$r_lock/locked"
+    if [ "$gg_vis_l000_rc" = 1 ] && [ "$gg_vis_l000_rc" = "$gg_vis_l000_wrc" ] &&
+      grep -q '^WARN_VISIBLE_INVENTORY:' "$gg_vis_tmp/lock000.vis.log" &&
+      grep -qxF 'STAGED_RESERVED: locked/nul.txt' "$gg_vis_tmp/lock000.vis.log" &&
+      grep -q '^ERROR_WORKER:' "$gg_vis_tmp/lock000.vis.log"; then
+      t_ok "regular Git-visible path with chmod 000 locked/nul.txt fails closed like the walk (rc=1)"
+    else
+      t_fail "chmod 000 locked/nul.txt failed open or skipped fallback (vis_rc=$gg_vis_l000_rc walk_rc=$gg_vis_l000_wrc)"
+      cat "$gg_vis_tmp/lock000.vis.log" >&2
+    fi
+
+    # 2. chmod 400 (readable, not searchable): git ls-files exits 0 with EMPTY
+    # stderr, so --visible-candidates itself must detect the inaccessible dir
+    # and fall back to the walk, matching its blocking output and exit status.
+    chmod 400 "$r_lock/locked"
+    gg_vis_run "$r_lock" "$gg_vis_tmp/lock400.vis.log" PATH="$gg_vis_tmp/bin:$PATH"; gg_vis_l400_rc=$?
+    gg_vis_run "$r_lock" "$gg_vis_tmp/lock400.walk.log" GIT_GUARD_NUL_SCAN=walk PATH="$gg_vis_tmp/bin:$PATH"; gg_vis_l400_wrc=$?
+    chmod 755 "$r_lock/locked"
+    gg_vis_blocking "$gg_vis_tmp/lock400.vis.log" > "$gg_vis_tmp/lock400.vis.blocking"
+    gg_vis_blocking "$gg_vis_tmp/lock400.walk.log" > "$gg_vis_tmp/lock400.walk.blocking"
+    if [ "$gg_vis_l400_rc" = 1 ] && [ "$gg_vis_l400_rc" = "$gg_vis_l400_wrc" ] &&
+      grep -q '^INACCESSIBLE_DIR:' "$gg_vis_tmp/lock400.vis.log" &&
+      grep -q '^WARN_VISIBLE_INVENTORY:' "$gg_vis_tmp/lock400.vis.log" &&
+      [ -s "$gg_vis_tmp/lock400.vis.blocking" ] &&
+      cmp -s "$gg_vis_tmp/lock400.vis.blocking" "$gg_vis_tmp/lock400.walk.blocking"; then
+      t_ok "regular Git-visible path with chmod 400 locked/nul.txt fails closed like the walk (rc=1)"
+    else
+      t_fail "chmod 400 locked/nul.txt failed open or skipped fallback (vis_rc=$gg_vis_l400_rc walk_rc=$gg_vis_l400_wrc)"
+      cat "$gg_vis_tmp/lock400.vis.log" >&2
+    fi
+
+    # 3. Ignored directory with force-added tracked reserved file + chmod 000
+    # and chmod 100: git ls-files --others skips the ignored dir with ZERO
+    # stderr, so --visible-candidates must catch both unsearchable and unreadable.
+    printf 'ignored_locked/\n' > "$r_lock/.gitignore"
+    mkdir -p "$r_lock/ignored_locked"
+    printf 'secret\n' > "$r_lock/ignored_locked/nul.txt"
+    git -C "$r_lock" rm -q -f locked/nul.txt
+    git -C "$r_lock" add -f ignored_locked/nul.txt
+    for gg_vis_mode in 000 100; do
+      chmod "$gg_vis_mode" "$r_lock/ignored_locked"
+      gg_vis_run "$r_lock" "$gg_vis_tmp/ign${gg_vis_mode}.vis.log" PATH="$gg_vis_tmp/bin:$PATH"; gg_vis_im_rc=$?
+      gg_vis_run "$r_lock" "$gg_vis_tmp/ign${gg_vis_mode}.walk.log" GIT_GUARD_NUL_SCAN=walk PATH="$gg_vis_tmp/bin:$PATH"; gg_vis_im_wrc=$?
+      chmod 755 "$r_lock/ignored_locked"
+      if [ "$gg_vis_im_rc" = 1 ] && [ "$gg_vis_im_rc" = "$gg_vis_im_wrc" ] &&
+        grep -q '^WARN_VISIBLE_INVENTORY:' "$gg_vis_tmp/ign${gg_vis_mode}.vis.log" &&
+        grep -qxF 'STAGED_RESERVED: ignored_locked/nul.txt' "$gg_vis_tmp/ign${gg_vis_mode}.vis.log" &&
+        grep -q '^ERROR_WORKER:' "$gg_vis_tmp/ign${gg_vis_mode}.vis.log"; then
+        t_ok "ignored+tracked chmod $gg_vis_mode ignored_locked/nul.txt fails closed like the walk (rc=1)"
+      else
+        t_fail "ignored+tracked chmod $gg_vis_mode failed open or skipped fallback (vis_rc=$gg_vis_im_rc walk_rc=$gg_vis_im_wrc)"
+        cat "$gg_vis_tmp/ign${gg_vis_mode}.vis.log" >&2
+      fi
+    done
+
+    # 4. Positive control: once readable and file genuinely deleted on disk,
+    # the fast Git-visible path succeeds with 0 find walks and no fallback.
+    rm -f "$r_lock/ignored_locked/nul.txt"
+    (cd "$r_lock" && MSYSTEM=MINGW64 PATH="$gg_vis_tmp/bin:$PATH" sh -x "$GG_ROOT/hooks/common/nul-cleanup.sh" >"$gg_vis_tmp/lock-ctrl.trace" 2>&1); gg_vis_ctrl_rc=$?
+    gg_vis_ctrl_finds="$(grep -cE '^\+ (/usr/bin/find|find) ' "$gg_vis_tmp/lock-ctrl.trace" || true)"
+    if [ "$gg_vis_ctrl_rc" = 0 ] && [ "$gg_vis_ctrl_finds" = 0 ] &&
+      ! grep -q '^WARN_VISIBLE_INVENTORY:' "$gg_vis_tmp/lock-ctrl.trace"; then
+      t_ok "positive control: readable dir with genuinely missing tracked nul.txt stays on fast path (0 finds, rc=0)"
+    else
+      t_fail "positive control fell back or failed (rc=$gg_vis_ctrl_rc finds=$gg_vis_ctrl_finds)"
+    fi
+    gg_rmrepo "$r_lock"
+  else
+    t_skip "chmod 000/400/100 inaccessible-directory cases need a non-root user"
+  fi
   gg_rmrepo "$r"
   rm -rf "$gg_vis_tmp"
 }

@@ -62,6 +62,25 @@ signature() {
     fi
 }
 
+# Confirm that $2 is genuinely absent (ENOENT) inside an accessible parent
+# directory $1. Returns 0 ONLY when $1 is a readable, searchable non-symlink
+# directory and lstat reports ENOENT; permission denials, metadata errors, or
+# unexpected success return 1 so --visible-candidates fails closed (walk fallback).
+confirm_absent() {
+    ca_parent=$1
+    ca_path=$2
+    [ -d "$ca_parent" ] && [ ! -L "$ca_parent" ] && [ -r "$ca_parent" ] && [ -x "$ca_parent" ] || return 1
+    if [ "$stat_style" = gnu ]; then
+        ca_err=$(LC_ALL=C stat -c '%f' "$ca_path" 2>&1 >/dev/null) && return 1
+    else
+        ca_err=$(LC_ALL=C stat -f '%p' "$ca_path" 2>&1 >/dev/null) && return 1
+    fi
+    case "$ca_err" in
+        *': No such file or directory') return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
 # Recheck EVERY ancestor, not merely the final leaf. A parent symlink or nested
 # Git marker makes lexical containment insufficient. Root itself is physical.
 owned_parent() {
@@ -137,18 +156,27 @@ if [ "${1:-}" = --index-reserved ]; then
     exit 0
 fi
 
-# Internal, read-only: turn Git-listed paths (relative to $2, the root) into
-# the candidates the physical walk would dispatch, NUL-terminated on stdout.
-# Each component is checked in walk order with the walk's own predicates: the
-# walk never reaches a missing path or descends past a symlink or a file; it
-# prunes the Git directories silently and reports worktree containers and
-# nested scopes as PRESERVED_SCOPE; it dispatches every reserved-named entry,
-# directories included. Git lists files, so a reserved directory is found
-# through the paths below it. Duplicates are removed by the caller.
+# Internal, read-only: turn Git-listed paths (relative to $2, the root; $3 is
+# stat_style) into the candidates the physical walk would dispatch,
+# NUL-terminated on stdout. Each component is checked in walk order with the
+# walk's own predicates: the walk never reaches a genuinely missing path or
+# descends past a symlink or a file; it prunes the Git directories silently and
+# reports worktree containers and nested scopes as PRESERVED_SCOPE; it
+# dispatches every reserved-named entry, directories included. Any inaccessible
+# directory or non-ENOENT metadata failure exits non-zero so the caller falls
+# back to the physical walk and its fail-closed --index-reserved check instead
+# of treating inaccessible entries as missing. Git lists files, so a reserved
+# directory is found through the paths below it. Duplicates are removed by the
+# caller.
 if [ "${1:-}" = --visible-candidates ]; then
-    [ "$#" -ge 2 ] || exit 2
+    [ "$#" -ge 3 ] || exit 2
     root=$2
-    shift 2
+    stat_style=$3
+    shift 3
+    if [ ! -d "$root" ] || [ -L "$root" ] || [ ! -r "$root" ] || [ ! -x "$root" ]; then
+        printf 'INACCESSIBLE_DIR: %s\n' "$root" >&2
+        exit 1
+    fi
     last_scope=
     previous=
     for visible do
@@ -177,17 +205,31 @@ if [ "${1:-}" = --visible-candidates ]; then
             depth=$((depth + 1))
             component=${rest%%/*}
             case "$rest" in */*) rest=${rest#*/} ;; *) rest= ;; esac
+            parent=$prefix
             prefix=$prefix/$component
-            [ -e "$prefix" ] || [ -L "$prefix" ] || break
+            if [ ! -e "$prefix" ] && [ ! -L "$prefix" ]; then
+                if confirm_absent "$parent" "$prefix"; then
+                    break
+                fi
+                printf 'INACCESSIBLE_PATH: %s\n' "$prefix" >&2
+                exit 1
+            fi
             [ "$component" != .git ] || break
             [ "$prefix" != "$GG_NUL_GIT_DIR" ] && [ "$prefix" != "$GG_NUL_GIT_COMMON" ] || break
             if [ -d "$prefix" ] && [ ! -L "$prefix" ]; then
                 case "$component" in
                     worktrees|.worktrees) scoped=true ;;
                     *)
+                        if [ ! -x "$prefix" ]; then
+                            printf 'INACCESSIBLE_DIR: %s\n' "$prefix" >&2
+                            exit 1
+                        fi
                         if [ -e "$prefix/.git" ] || [ -L "$prefix/.git" ] ||
                             { [ -f "$prefix/HEAD" ] && [ -d "$prefix/objects" ] && [ -d "$prefix/refs" ]; }; then
                             scoped=true
+                        elif ! confirm_absent "$prefix" "$prefix/.git"; then
+                            printf 'INACCESSIBLE_DIR: %s\n' "$prefix" >&2
+                            exit 1
                         else
                             scoped=false
                         fi
@@ -349,13 +391,19 @@ if [ "$GG_NUL_AUDIT_ONLY" != 0 ] && [ "${GIT_GUARD_NUL_SCAN:-auto}" != walk ]; t
     shift 7
     if git ls-files -z --full-name --cached --others --exclude-standard -- "$@" \
             > "$scratch/visible" 2> "$scratch/visible.err" &&
+        [ ! -s "$scratch/visible.err" ] &&
         { [ ! -s "$scratch/visible" ] ||
-            xargs -0 sh "$self" --visible-candidates "$root" < "$scratch/visible" > "$scratch/visible.candidates"; } &&
+            xargs -0 sh "$self" --visible-candidates "$root" "$stat_style" \
+                < "$scratch/visible" > "$scratch/visible.candidates" 2> "$scratch/visible.cand.err"; } &&
         { [ ! -s "$scratch/visible" ] ||
             LC_ALL=C sort -zu "$scratch/visible.candidates" > "$scratch/candidates"; }; then
+        [ ! -s "$scratch/visible.cand.err" ] || cat "$scratch/visible.cand.err" >&2
         inventory_visible=true
     else
-        cat "$scratch/visible.err" >&2
+        [ ! -s "$scratch/visible.err" ] || cat "$scratch/visible.err" >&2
+        if [ -s "$scratch/visible.cand.err" ]; then
+            grep -E '^INACCESSIBLE_' "$scratch/visible.cand.err" >&2 || true
+        fi
         rm -f -- "$scratch/candidates"
         printf '%s\n' 'WARN_VISIBLE_INVENTORY: git-visible reserved-path inventory failed; falling back to the physical walk (non-blocking)' >&2
     fi

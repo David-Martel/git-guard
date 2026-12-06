@@ -271,7 +271,9 @@ blocking result is the walk's (tests/46-reserved-path-visible.t.sh compares
 both). What the listing drops is warnings: about ignored or globally excluded
 paths and about empty reserved directories. Deletion platforms keep the walk,
 because removing zero-byte files from ignored output is part of their cleanup.
-A listing that fails falls back to the walk with `WARN_VISIBLE_INVENTORY`;
+A listing that fails, warns on stderr, or encounters an inaccessible directory
+or metadata error on a candidate path falls back to the walk with
+`WARN_VISIBLE_INVENTORY` (preserving fail-closed `--index-reserved` blocking);
 `GIT_GUARD_NUL_SCAN=walk` forces the walk. On dtm-p1gen9 the walk took about
 20 s per commit in a 339k-entry checkout (275k entries in ignored `logs/`);
 the listing took under a second.

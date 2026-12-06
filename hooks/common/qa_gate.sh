@@ -373,14 +373,19 @@ qa_check_staged_names() {
 # `\.(ext|ext...)$` or either with `"?` before the `$` (extensions of letters
 # and digits only), set QA_ERE_SUFFIXES to the literal suffixes it matches, one
 # per line (".ext", plus `.ext"` for the `"?` form), and return 0. Any other
-# ERE returns 1 and is left to grep.
+# ERE (including bare top-level alternation outside parentheses) returns 1 and
+# is left to grep.
 qa_ere_suffixes() {
   _qes="$1"
   case "$_qes" in '\.'*'$') : ;; *) return 1 ;; esac
   _qes="${_qes#'\.'}"; _qes="${_qes%'$'}"
   _qes_quote=0
   case "$_qes" in *'"?') _qes_quote=1; _qes="${_qes%'"?'}" ;; esac
-  case "$_qes" in '('*')') _qes="${_qes#'('}"; _qes="${_qes%')'}" ;; esac
+  _qes_grouped=0
+  case "$_qes" in
+    '('*')') _qes_grouped=1; _qes="${_qes#'('}"; _qes="${_qes%')'}" ;;
+    *'|'*) return 1 ;;
+  esac
   _qes_list=""
   while :; do
     _qes_ext="${_qes%%|*}"
@@ -389,7 +394,10 @@ qa_ere_suffixes() {
 "
     [ "$_qes_quote" = 0 ] || _qes_list="$_qes_list.$_qes_ext\"
 "
-    case "$_qes" in *'|'*) _qes="${_qes#*|}" ;; *) break ;; esac
+    case "$_qes" in
+      *'|'*) [ "$_qes_grouped" = 1 ] || return 1; _qes="${_qes#*|}" ;;
+      *) break ;;
+    esac
   done
   QA_ERE_SUFFIXES="$_qes_list"
 }
