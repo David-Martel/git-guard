@@ -842,7 +842,15 @@ scan fails. Right before a worktree is removed, its HEAD, branch, status
 are read again, and it is kept if anything changed since inspection. A branch
 whose upstream is gone but whose commits are not on the base is bundled and
 kept for its owner. Removal uses plain
-`git worktree remove`, never force. Remote branches are left to GitHub's
+`git worktree remove`, never force. A nonzero removal exit stops that drain
+before any subsequent checkout or branch deletion. Git can remove the
+registration while checkout files still exist. The failure log shows both
+paths' presence, Git's error, the branch tip and the bundle path when present.
+Completed removals remain in the sync ledger. Inspect and reconcile the failed
+checkout before retrying. The `hygiene_partial_remove` selector in
+[`tests/29-hygiene.t.sh`](../tests/29-hygiene.t.sh) injects refusals before and
+after deregistration and restores the preserved checkout from its bundle and
+known base. Remote branches are left to GitHub's
 `delete_branch_on_merge`. Missing worktree registrations (`prunable`) are only
 reported, because the drive may simply be offline.
 

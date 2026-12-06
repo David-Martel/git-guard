@@ -196,6 +196,7 @@ t_case_reserved_path_nested_scope
 t_case_preserve_exemption
 t_case_gate_controls
 t_case_hygiene
+t_case_hygiene_partial_remove
 t_case_sync
 t_case_sync_remove
 t_case_windows_ssh_adapter

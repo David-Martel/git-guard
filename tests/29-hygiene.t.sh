@@ -100,6 +100,103 @@ t_hyg_sha256() {
   fi
 }
 
+# Protects: custody of checkout files, branch tips and recovery bundles.
+# Detects: drain continuing after Git refuses or partially removes a worktree.
+# Needs: Git, sh and a SHA-256 tool. The refusal affects only a scratch repo.
+# Breadcrumb: hooks/common/hygiene.sh, hyg_drain.
+t_case_hygiene_partial_remove() {
+  t_begin "29 worktree removal failure stops drain"
+  hyg_had_gcg="${GIT_CONFIG_GLOBAL+x}"
+  hyg_old_gcg="${GIT_CONFIG_GLOBAL-}"
+  export GIT_CONFIG_GLOBAL="$GG_T_TMPROOT/partial-global"
+  : > "$GIT_CONFIG_GLOBAL"
+  t_hyg_partial_remove_body
+  if [ -n "$hyg_had_gcg" ]; then GIT_CONFIG_GLOBAL="$hyg_old_gcg"; export GIT_CONFIG_GLOBAL
+  else unset GIT_CONFIG_GLOBAL; fi
+}
+
+t_hyg_partial_remove_body() {
+  real_git="$(command -v git)"
+  shim="$GG_T_TMPROOT/partial-shim"
+  mkdir -p "$shim"
+  cat > "$shim/git" <<'EOF'
+#!/bin/sh
+if [ "$#" -eq 3 ] && [ "$1" = worktree ] && [ "$2" = remove ]; then
+  case "$3" in
+  */02-refusal)
+    if [ "$PARTIAL_STAGE" = after ]; then
+      git_dir="$("$PARTIAL_REAL_GIT" -C "$3" rev-parse --absolute-git-dir)" || exit 99
+      mv "$git_dir" "$PARTIAL_REGISTRATION" || exit 99
+    fi
+    printf 'fixture worktree removal refused\n' >&2
+    exit 31 ;;
+  esac
+fi
+exec "$PARTIAL_REAL_GIT" "$@"
+EOF
+  chmod +x "$shim/git"
+  for stage in before after; do
+    repo="$(t_hyg_repo)" &&
+      t_hyg_branch "$repo" candidate &&
+      tip="$(git -C "$repo" rev-parse refs/heads/candidate)" &&
+      git -C "$repo" cherry-pick --no-commit "$tip" &&
+      git -C "$repo" commit -q -m 'squash candidate' &&
+      git -C "$repo" push -q origin main &&
+      git -C "$repo" branch stale &&
+      git -C "$repo" worktree add -qb complete "$repo/../01-complete-$stage" &&
+      fixture="$(mktemp -d "$GG_T_TMPROOT/partial-$stage.XXXXXX")" &&
+      git -C "$repo" worktree add -q "$fixture/02-refusal" candidate &&
+      git -C "$repo" worktree add -qb held "$fixture/03-held" &&
+      git -C "$repo" config hygiene.preserveDir "$fixture/preserve" || {
+        t_fail "could not create partial removal fixture ($stage)"; continue;
+      }
+
+    records="$fixture/removals"
+    : > "$records"
+    rc=0
+    ( cd "$repo" && PATH="$shim:$PATH" PARTIAL_REAL_GIT="$real_git" PARTIAL_STAGE="$stage" \
+        PARTIAL_REGISTRATION="$fixture/registration" GIT_GUARD_DRAIN_RECORDS="$records" \
+        sh "$GG_ROOT/hooks/common/hygiene.sh" drain --apply > "$fixture/drain.log" 2>&1 ) || rc=$?
+    t_expect_rc 1 "$rc" "drain stops after a worktree refusal ($stage)"
+    grep -Fq 'fixture worktree removal refused' "$fixture/drain.log" &&
+      grep -Fq '02-refusal' "$fixture/drain.log" &&
+      t_ok "drain reports Git's refusal and names the affected worktree ($stage)" ||
+      t_fail "drain omitted Git's refusal or checkout path ($stage)"
+    [ "$(git -C "$repo" rev-parse -q --verify refs/heads/candidate)" = "$tip" ] &&
+      [ -f "$fixture/02-refusal/candidate.txt" ] &&
+      [ -d "$fixture/03-held" ] &&
+      git -C "$repo" show-ref --verify --quiet refs/heads/stale &&
+      t_ok "failed and subsequent candidates remain in custody ($stage)" ||
+      t_fail "drain lost a checkout or deleted a held branch ($stage)"
+    [ ! -d "$repo/../01-complete-$stage" ] &&
+      grep -Fq "01-complete-$stage" "$records" &&
+      ! grep -Eq '02-refusal|03-held' "$records" &&
+      t_ok "drain records the completed removal only ($stage)" ||
+      t_fail "drain did not distinguish completed removal from refusal ($stage)"
+    if [ "$stage" = after ]; then
+      [ -d "$fixture/registration" ] &&
+        git -C "$repo" worktree list --porcelain > "$fixture/remaining" &&
+        ! grep -Fq '02-refusal' "$fixture/remaining" &&
+        t_ok "fixture reproduces deregistration with checkout files remaining" ||
+        t_fail "fixture did not reproduce partial deregistration"
+      grep -Fq 'checkout=present metadata=absent' "$fixture/drain.log" ||
+        t_fail "drain did not report the partial removal state"
+    else
+      grep -Fq 'checkout=present metadata=present' "$fixture/drain.log" ||
+        t_fail "drain did not report the intact checkout and metadata"
+    fi
+    bfile="$(find "$fixture/preserve" -type f -name '*.bundle' -print)"
+    [ -f "$bfile" ] && [ -f "$bfile.sha256" ] &&
+      [ "$(awk '{print $1}' "$bfile.sha256")" = "$(t_hyg_sha256 "$bfile")" ] &&
+      git init -q --bare "$fixture/restored.git" &&
+      git -C "$fixture/restored.git" fetch -q "$repo" refs/heads/main:refs/heads/main &&
+      git -C "$fixture/restored.git" bundle unbundle "$bfile" >/dev/null &&
+      [ "$(git -C "$fixture/restored.git" show "$tip:candidate.txt")" = candidate ] &&
+      t_ok "preserved bundle restores the exact checkout content ($stage)" ||
+      t_fail "missing or unrestorable exact-tip bundle ($stage)"
+  done
+}
+
 # t_hyg_fc_repo — a hygiene repo with two commits on main and three branches
 # at its tip: rb, checked out in linked worktree $wtp/fc-rb and stopped
 # mid-rebase (so `worktree list` shows it detached); wh, checked out in
