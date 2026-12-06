@@ -83,7 +83,8 @@ The range excludes the tracking refs of each remote whose fetch URL names the
 destination URL. That holds for a push by name, by URL, or through a `pushurl`
 that is the same repository under another scheme or spelling. A new ref pushed
 to a destination no remote fetches prints why its history is scanned and how
-many commits that is ([FLEET_ROLLOUT.md §5](FLEET_ROLLOUT.md#5-what-pre-push-re-checks)).
+many commits that is. The warning omits the destination URL because it can
+contain credentials ([FLEET_ROLLOUT.md §5](FLEET_ROLLOUT.md#5-what-pre-push-re-checks)).
 
 The [range controls](../tests/40-prepush-content-and-bare.t.sh) exercise
 empty, below-cap, exact-cap, and larger ranges and failures in either

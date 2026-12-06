@@ -252,9 +252,19 @@ SH
   t_ss_check "unknown destination: scans all 6 commits (scanned $t_ss_count)" \
     t_ss_got 6
   t_ss_check "unknown destination: warns with the reason" \
-    grep -q "no configured remote fetches '$t_ss_dir/nowhere.git', so its history is unknown here" "$t_ss_stub/output"
+    grep -q 'no configured remote fetches this destination, so its history is unknown here' "$t_ss_stub/output"
   t_ss_check "unknown destination: the warning gives the commit count" \
     grep -q "scanning 6 commit(s) not in the old value(s) it reported" "$t_ss_stub/output"
+  # The hook receives the raw destination, including possible credentials. The
+  # stub never contacts it. Keep the count without emitting either placeholder.
+  dest='https://git-guard-test-userinfo@unknown.invalid/repo?auth=git-guard-test-query'
+  t_ss_scan "$dest" "$dest" "$clean"
+  t_ss_check "unknown destination with userinfo: scans all commits and reports their count" \
+    t_ss_got 6
+  t_ss_check "unknown destination with userinfo: the warning retains the count" \
+    grep -q "scanning 6 commit(s)" "$t_ss_stub/output"
+  t_ss_check "unknown destination with userinfo: diagnostic omits raw URL credentials" \
+    t_ss_not grep -Eq 'git-guard-test-userinfo|git-guard-test-query' "$t_ss_stub/output"
   # An update whose old value this clone has is bounded by it: no warning.
   t_ss_scan "$t_ss_dir/nowhere.git" "$t_ss_dir/nowhere.git" "$clean" "$base"
   t_ss_check "unknown destination, known old value: scans the 1 new commit (scanned $t_ss_count)" \

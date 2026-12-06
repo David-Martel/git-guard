@@ -366,7 +366,6 @@ git_guard_scan_pushed() {
   # remote and an ssh pushurl beside an https fetch URL. A pushurl to another
   # repository matches nothing, and only the reported old values count.
   _gg_remote_names=""
-  _gg_dest="${2:-${1:-}}"
   if [ -n "${1:-}" ] && git remote 2>/dev/null | grep -Fqx -- "$1" &&
      _gg_fetch_urls="$(git remote get-url --all -- "$1" 2>/dev/null)" &&
      _gg_push_urls="$(git remote get-url --push --all -- "$1" 2>/dev/null)" &&
@@ -394,10 +393,10 @@ git_guard_scan_pushed() {
   fi
   [ "$#" -gt 0 ] || return 0
   # A new ref with no remote to bound it walks the whole history behind the
-  # tip (up to the cap below). Say why, so a slow push explains itself.
+  # tip (up to the cap below). The raw hook destination can contain credentials.
   if [ -z "$_gg_remote_args" ] && [ "$_gg_unknown_old" = 1 ]; then
-    printf "git-guard pre-push: no configured remote fetches '%s', so its history is unknown here; scanning %s commit(s) not in the old value(s) it reported.\n" \
-      "$_gg_dest" "${_gg_total:-$#}" >&2
+    printf 'git-guard pre-push: no configured remote fetches this destination, so its history is unknown here; scanning %s commit(s) not in the old value(s) it reported.\n' \
+      "${_gg_total:-$#}" >&2
   fi
   if [ "$#" -gt "$git_guard_scan_cap" ]; then
     printf 'git-guard pre-push: %s new commits; scanning the newest %s for secrets.\n' \
