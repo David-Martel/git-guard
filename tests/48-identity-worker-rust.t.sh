@@ -1,0 +1,265 @@
+#!/bin/sh
+# Category 48 — standalone zero-dependency Rust identity worker
+# (tools/git-guard-identity-worker) unit/integration qualification, side-by-side
+# differential parity against hooks/common/identity_worker.py, and live
+# hooks/common/identity.sh integration via GIT_GUARD_IDENTITY_WORKER_BIN.
+#
+# Behaviour protected: the Rust process supervisor builds cleanly offline
+# (--locked), passes its unit and black-box containment tests, matches the
+# Python worker's CLI/exit-code/output/deadline/limit contract, runs
+# hooks/common/identity.sh verify without invoking uv or Python, and fails
+# closed when GIT_GUARD_IDENTITY_WORKER_BIN points to a missing binary.
+#
+# Breadcrumb: tools/git-guard-identity-worker/src/main.rs, hooks/common/identity.sh
+# shellcheck shell=sh
+
+gg_iwr_native_path() {
+  if command -v cygpath >/dev/null 2>&1; then
+    cygpath -aw "$1"
+  else
+    printf '%s' "$1"
+  fi
+}
+
+t_case_identity_worker_rust() {
+  t_begin "48 standalone Rust identity worker + differential parity"
+  if ! command -v cargo >/dev/null 2>&1 || ! command -v rustc >/dev/null 2>&1; then
+    t_skip "Rust identity worker: cargo/rustc unavailable"
+    return
+  fi
+
+  gg_iwr_crate="$GG_ROOT/tools/git-guard-identity-worker"
+  gg_iwr_manifest="$gg_iwr_crate/Cargo.toml"
+  if [ ! -f "$gg_iwr_manifest" ]; then
+    t_fail "Rust identity worker crate missing: $gg_iwr_manifest"
+    return
+  fi
+
+  gg_iwr_target="$GG_T_TMPROOT/identity-worker-target"
+  mkdir -p "$gg_iwr_target" || { t_fail "cannot allocate identity worker target dir"; return; }
+  gg_iwr_manifest_native="$(gg_iwr_native_path "$gg_iwr_manifest")"
+  gg_iwr_target_native="$(gg_iwr_native_path "$gg_iwr_target")"
+  gg_iwr_log="$GG_T_TMPROOT/identity-worker-rust.log"
+
+  if command -v rustfmt >/dev/null 2>&1 && cargo fmt --version >/dev/null 2>&1; then
+    if cargo fmt --manifest-path "$gg_iwr_manifest_native" -- --check >"$gg_iwr_log" 2>&1; then
+      t_ok "Rust identity worker formatting is clean"
+    else
+      t_fail "Rust identity worker formatting failed"
+      cat "$gg_iwr_log" >&2
+    fi
+  else
+    t_skip "Rust identity worker: rustfmt/cargo-fmt unavailable"
+  fi
+
+  if CARGO_TARGET_DIR="$gg_iwr_target_native" cargo test \
+       --manifest-path "$gg_iwr_manifest_native" --locked >"$gg_iwr_log" 2>&1; then
+    t_ok "Rust identity worker unit and containment tests pass (--locked)"
+  else
+    t_fail "Rust identity worker cargo test --locked failed"
+    cat "$gg_iwr_log" >&2
+    return
+  fi
+
+  if CARGO_TARGET_DIR="$gg_iwr_target_native" cargo build \
+       --manifest-path "$gg_iwr_manifest_native" --locked >"$gg_iwr_log" 2>&1; then
+    t_ok "Rust identity worker binary builds cleanly (--locked)"
+  else
+    t_fail "Rust identity worker cargo build --locked failed"
+    cat "$gg_iwr_log" >&2
+    return
+  fi
+
+  gg_iwr_bin="$gg_iwr_target/debug/git-guard-identity-worker"
+  if gg_is_windows; then gg_iwr_bin="$gg_iwr_bin.exe"; fi
+  if [ -f "$gg_iwr_bin" ] && [ -x "$gg_iwr_bin" ]; then
+    t_ok "compiled Rust identity worker binary is executable"
+  else
+    t_fail "compiled Rust identity worker binary missing at $gg_iwr_bin"
+    return
+  fi
+
+  # --- Side-by-side differential parity against hooks/common/identity_worker.py ---
+  gg_iwr_lab="$(mktemp -d "$GG_T_TMPROOT/gg-iwr-diff.XXXXXX")" || { t_fail "diff lab dir"; return; }
+  if command -v uv >/dev/null 2>&1; then
+    gg_iwr_pyreq='>=3.10'
+    case "$(uname -s 2>/dev/null || :)" in Darwin) gg_iwr_pyreq='>=3.13' ;; esac
+    gg_iwr_py_worker="$(gg_iwr_native_path "$GG_ROOT/hooks/common/identity_worker.py")"
+    gg_iwr_py_exe="$(uv run --offline --no-project --no-config --no-python-downloads \
+      --python "$gg_iwr_pyreq" python -I -S -B -c 'import sys; print(sys.executable)' 2>/dev/null | tr -d '\r')"
+    if [ -n "$gg_iwr_py_exe" ]; then
+      # 1. --check-runtime parity
+      "$gg_iwr_bin" --check-runtime >"$gg_iwr_lab/rt-rs.out" 2>"$gg_iwr_lab/rt-rs.err"
+      gg_iwr_rc_rs=$?
+      uv run --offline --no-project --no-config --no-python-downloads \
+        --python "$gg_iwr_pyreq" python -I -S -B "$gg_iwr_py_worker" \
+        --check-runtime >"$gg_iwr_lab/rt-py.out" 2>"$gg_iwr_lab/rt-py.err"
+      gg_iwr_rc_py=$?
+      if [ "$gg_iwr_rc_rs" -eq 0 ] && [ "$gg_iwr_rc_py" -eq 0 ]; then
+        t_ok "differential parity: --check-runtime exits 0 on both Rust and Python"
+      else
+        t_fail "differential parity: --check-runtime mismatch (rust=$gg_iwr_rc_rs, py=$gg_iwr_rc_py)"
+      fi
+
+      # 2. Normal exit 0 + identical stdout/stderr capture
+      gg_iwr_rs_out="$(gg_iwr_native_path "$gg_iwr_lab/ok-rs.out")"
+      gg_iwr_rs_err="$(gg_iwr_native_path "$gg_iwr_lab/ok-rs.err")"
+      gg_iwr_py_out="$(gg_iwr_native_path "$gg_iwr_lab/ok-py.out")"
+      gg_iwr_py_err="$(gg_iwr_native_path "$gg_iwr_lab/ok-py.err")"
+      gg_iwr_ok_code='import os; os.write(1, b"hello-parity\n"); os.write(2, b"warn-parity\n")'
+      "$gg_iwr_bin" --timeout-seconds 5 --output "$gg_iwr_rs_out" --error "$gg_iwr_rs_err" -- \
+        "$gg_iwr_py_exe" -I -S -B -c "$gg_iwr_ok_code" 2>"$gg_iwr_lab/ok-rs.sup"
+      gg_iwr_rc_rs=$?
+      uv run --offline --no-project --no-config --no-python-downloads \
+        --python "$gg_iwr_pyreq" python -I -S -B "$gg_iwr_py_worker" \
+        --timeout-seconds 5 --output "$gg_iwr_py_out" --error "$gg_iwr_py_err" -- \
+        "$gg_iwr_py_exe" -I -S -B -c "$gg_iwr_ok_code" 2>"$gg_iwr_lab/ok-py.sup"
+      gg_iwr_rc_py=$?
+      if [ "$gg_iwr_rc_rs" -eq 0 ] && [ "$gg_iwr_rc_py" -eq 0 ] &&
+         cmp -s "$gg_iwr_lab/ok-rs.out" "$gg_iwr_lab/ok-py.out" &&
+         cmp -s "$gg_iwr_lab/ok-rs.err" "$gg_iwr_lab/ok-py.err"; then
+        t_ok "differential parity: normal exit 0 and stdout/stderr bytes match identically"
+      else
+        t_fail "differential parity: normal run mismatch (rust=$gg_iwr_rc_rs, py=$gg_iwr_rc_py)"
+      fi
+
+      # 3. Non-zero child exit code propagation (exit 7)
+      gg_iwr_rs_out="$(gg_iwr_native_path "$gg_iwr_lab/nz-rs.out")"
+      gg_iwr_rs_err="$(gg_iwr_native_path "$gg_iwr_lab/nz-rs.err")"
+      gg_iwr_py_out="$(gg_iwr_native_path "$gg_iwr_lab/nz-py.out")"
+      gg_iwr_py_err="$(gg_iwr_native_path "$gg_iwr_lab/nz-py.err")"
+      gg_iwr_nz_code='import os, sys; os.write(1, b"partial-row\n"); sys.exit(7)'
+      "$gg_iwr_bin" --timeout-seconds 5 --output "$gg_iwr_rs_out" --error "$gg_iwr_rs_err" -- \
+        "$gg_iwr_py_exe" -I -S -B -c "$gg_iwr_nz_code" 2>"$gg_iwr_lab/nz-rs.sup"
+      gg_iwr_rc_rs=$?
+      uv run --offline --no-project --no-config --no-python-downloads \
+        --python "$gg_iwr_pyreq" python -I -S -B "$gg_iwr_py_worker" \
+        --timeout-seconds 5 --output "$gg_iwr_py_out" --error "$gg_iwr_py_err" -- \
+        "$gg_iwr_py_exe" -I -S -B -c "$gg_iwr_nz_code" 2>"$gg_iwr_lab/nz-py.sup"
+      gg_iwr_rc_py=$?
+      if [ "$gg_iwr_rc_rs" -eq 7 ] && [ "$gg_iwr_rc_py" -eq 7 ] &&
+         cmp -s "$gg_iwr_lab/nz-rs.out" "$gg_iwr_lab/nz-py.out"; then
+        t_ok "differential parity: non-zero exit code (7) and output match"
+      else
+        t_fail "differential parity: non-zero exit mismatch (rust=$gg_iwr_rc_rs, py=$gg_iwr_rc_py)"
+      fi
+
+      # 4. Timeout exit 124 + deadline diagnostic
+      gg_iwr_rs_out="$(gg_iwr_native_path "$gg_iwr_lab/to-rs.out")"
+      gg_iwr_rs_err="$(gg_iwr_native_path "$gg_iwr_lab/to-rs.err")"
+      gg_iwr_py_out="$(gg_iwr_native_path "$gg_iwr_lab/to-py.out")"
+      gg_iwr_py_err="$(gg_iwr_native_path "$gg_iwr_lab/to-py.err")"
+      "$gg_iwr_bin" --timeout-seconds 1 --output "$gg_iwr_rs_out" --error "$gg_iwr_rs_err" -- \
+        "$gg_iwr_py_exe" -I -S -B -c 'import time; time.sleep(30)' 2>"$gg_iwr_lab/to-rs.sup"
+      gg_iwr_rc_rs=$?
+      uv run --offline --no-project --no-config --no-python-downloads \
+        --python "$gg_iwr_pyreq" python -I -S -B "$gg_iwr_py_worker" \
+        --timeout-seconds 1 --output "$gg_iwr_py_out" --error "$gg_iwr_py_err" -- \
+        "$gg_iwr_py_exe" -I -S -B -c 'import time; time.sleep(30)' 2>"$gg_iwr_lab/to-py.sup"
+      gg_iwr_rc_py=$?
+      if [ "$gg_iwr_rc_rs" -eq 124 ] && [ "$gg_iwr_rc_py" -eq 124 ] &&
+         grep -q 'deadline exceeded' "$gg_iwr_lab/to-rs.sup" &&
+         grep -q 'deadline exceeded' "$gg_iwr_lab/to-py.sup"; then
+        t_ok "differential parity: timeout exits 124 with matching deadline diagnostic"
+      else
+        t_fail "differential parity: timeout mismatch (rust=$gg_iwr_rc_rs, py=$gg_iwr_rc_py)"
+      fi
+
+      # 5. Output cap (> 1 MiB) exit 125
+      gg_iwr_rs_out="$(gg_iwr_native_path "$gg_iwr_lab/ov-rs.out")"
+      gg_iwr_rs_err="$(gg_iwr_native_path "$gg_iwr_lab/ov-rs.err")"
+      gg_iwr_py_out="$(gg_iwr_native_path "$gg_iwr_lab/ov-py.out")"
+      gg_iwr_py_err="$(gg_iwr_native_path "$gg_iwr_lab/ov-py.err")"
+      "$gg_iwr_bin" --timeout-seconds 5 --output "$gg_iwr_rs_out" --error "$gg_iwr_rs_err" -- \
+        "$gg_iwr_py_exe" -I -S -B -c 'import os; os.write(1, b"x" * 1048577)' 2>"$gg_iwr_lab/ov-rs.sup"
+      gg_iwr_rc_rs=$?
+      uv run --offline --no-project --no-config --no-python-downloads \
+        --python "$gg_iwr_pyreq" python -I -S -B "$gg_iwr_py_worker" \
+        --timeout-seconds 5 --output "$gg_iwr_py_out" --error "$gg_iwr_py_err" -- \
+        "$gg_iwr_py_exe" -I -S -B -c 'import os; os.write(1, b"x" * 1048577)' 2>"$gg_iwr_lab/ov-py.sup"
+      gg_iwr_rc_py=$?
+      if [ "$gg_iwr_rc_rs" -eq 125 ] && [ "$gg_iwr_rc_py" -eq 125 ] &&
+         grep -q 'exceeded 1 MiB' "$gg_iwr_lab/ov-rs.sup" &&
+         grep -q 'exceeded 1 MiB' "$gg_iwr_lab/ov-py.sup"; then
+        t_ok "differential parity: >1 MiB output exits 125 with matching diagnostic"
+      else
+        t_fail "differential parity: >1 MiB mismatch (rust=$gg_iwr_rc_rs, py=$gg_iwr_rc_py)"
+      fi
+
+      # 6. Invalid argument exit 2
+      "$gg_iwr_bin" --timeout-seconds 0 --output "$gg_iwr_rs_out" --error "$gg_iwr_rs_err" -- \
+        "$gg_iwr_py_exe" -c 'pass' >/dev/null 2>&1
+      gg_iwr_rc_rs=$?
+      uv run --offline --no-project --no-config --no-python-downloads \
+        --python "$gg_iwr_pyreq" python -I -S -B "$gg_iwr_py_worker" \
+        --timeout-seconds 0 --output "$gg_iwr_py_out" --error "$gg_iwr_py_err" -- \
+        "$gg_iwr_py_exe" -c 'pass' >/dev/null 2>&1
+      gg_iwr_rc_py=$?
+      if [ "$gg_iwr_rc_rs" -eq 2 ] && [ "$gg_iwr_rc_py" -eq 2 ]; then
+        t_ok "differential parity: invalid --timeout-seconds 0 exits 2 on both"
+      else
+        t_fail "differential parity: invalid arg mismatch (rust=$gg_iwr_rc_rs, py=$gg_iwr_rc_py)"
+      fi
+    else
+      t_skip "differential parity: offline Python runtime unavailable via uv"
+    fi
+  else
+    t_skip "differential parity: uv unavailable"
+  fi
+
+  # --- Real hooks/common/identity.sh verification via GIT_GUARD_IDENTITY_WORKER_BIN ---
+  if gg_id_ready; then
+    gg_iwr_idlab="$gg_iwr_lab/id"
+    mkdir -p "$gg_iwr_idlab/trip"
+    gg_iwr_marker="$gg_iwr_idlab/interpreter-calls"
+    : > "$gg_iwr_marker"
+    for gg_iwr_tw in uv python python3 py; do
+      printf '#!/bin/sh\nprintf "%%s %%s\\n" "%s" "$*" >> "%s"\nexit 97\n' \
+        "$gg_iwr_tw" "$gg_iwr_marker" > "$gg_iwr_idlab/trip/$gg_iwr_tw"
+      chmod +x "$gg_iwr_idlab/trip/$gg_iwr_tw"
+    done
+
+    gg_id_lab "$gg_iwr_idlab" || { t_fail "build identity lab for Rust worker"; rm -rf "$gg_iwr_lab"; return; }
+    gg_iwr_repo="$(gg_mktemp_repo)" || { t_fail "repo for Rust worker verify"; rm -rf "$gg_iwr_lab"; return; }
+    gg_id_commit "$gg_iwr_repo" "$gg_iwr_idlab/keys/claude@testhost" claude "feat: verified by rust worker"
+    gg_iwr_clean="$(git -C "$gg_iwr_repo" rev-parse HEAD)"
+    gg_id_commit "$gg_iwr_repo" "$gg_iwr_idlab/keys/claude@testhost" codex "feat: mismatched trailer"
+
+    (cd "$gg_iwr_repo" && PATH="$gg_iwr_idlab/trip:$PATH" \
+      GIT_GUARD_IDENTITY_WORKER_BIN="$gg_iwr_bin" \
+      sh "$GG_ROOT/hooks/common/identity.sh" verify \
+        --allowed-signers "$gg_iwr_idlab/allowed_signers" "$gg_iwr_clean" \
+        >"$gg_iwr_idlab/clean.out" 2>&1)
+    t_expect_rc 0 "$?" "identity.sh verify via GIT_GUARD_IDENTITY_WORKER_BIN passes clean commit"
+    if [ -s "$gg_iwr_marker" ]; then
+      t_fail "identity.sh via Rust worker invoked an interpreter ($(head -n 1 "$gg_iwr_marker"))"
+    else
+      t_ok "identity.sh via Rust worker ran with zero uv/Python invocations"
+    fi
+
+    (cd "$gg_iwr_repo" && PATH="$gg_iwr_idlab/trip:$PATH" \
+      GIT_GUARD_IDENTITY_WORKER_BIN="$gg_iwr_bin" \
+      sh "$GG_ROOT/hooks/common/identity.sh" verify \
+        --allowed-signers "$gg_iwr_idlab/allowed_signers" "$gg_iwr_clean..HEAD" \
+        >"$gg_iwr_idlab/mis.out" 2>&1)
+    t_expect_rc 1 "$?" "identity.sh verify via GIT_GUARD_IDENTITY_WORKER_BIN detects mismatched trailer"
+    grep -q "signed by 'claude' but Agent trailer is 'codex'" "$gg_iwr_idlab/mis.out"
+    t_assert "$?" "identity.sh via Rust worker reports exact mismatch details"
+
+    # Fail-closed positive control: missing explicit GIT_GUARD_IDENTITY_WORKER_BIN must exit 3.
+    (cd "$gg_iwr_repo" && \
+      GIT_GUARD_IDENTITY_WORKER_BIN="/nonexistent/git-guard-identity-worker" \
+      sh "$GG_ROOT/hooks/common/identity.sh" verify \
+        --allowed-signers "$gg_iwr_idlab/allowed_signers" "$gg_iwr_clean" \
+        >"$gg_iwr_idlab/missing.out" 2>&1)
+    t_expect_rc 3 "$?" "missing explicit GIT_GUARD_IDENTITY_WORKER_BIN fails closed (exit 3)"
+    grep -q 'GIT_GUARD_IDENTITY_WORKER_BIN' "$gg_iwr_idlab/missing.out"
+    t_assert "$?" "missing explicit GIT_GUARD_IDENTITY_WORKER_BIN names the offending variable"
+
+    gg_rmrepo "$gg_iwr_repo"
+  else
+    gg_id_skip_or_fail "identity.sh Rust worker integration"
+  fi
+
+  rm -rf "$gg_iwr_lab"
+}

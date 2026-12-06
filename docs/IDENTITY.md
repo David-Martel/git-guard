@@ -146,9 +146,21 @@ bounded run of the query differs:
   git-guard #118) need. The [installer](../install.sh) proves this before promoting a
   release: `timeout` must accept `-k` and stop a child together with its background
   grandchild (a zombie left by a non-reaping PID 1 counts as stopped).
-- **Windows** keeps [`identity_worker.py`](../hooks/common/identity_worker.py),
-  because an MSYS signal does not reach native descendants and a Job object needs
-  its Win32 calls. It needs **uv and an already installed Python 3.10+**.
+- **Windows** prefers the compiled zero-dependency Rust supervisor
+  [`tools/git-guard-identity-worker`](../tools/git-guard-identity-worker/README.md)
+  when present (`$GIT_GUARD_IDENTITY_WORKER_BIN`, the repository release build
+  `tools/git-guard-identity-worker/target/release/git-guard-identity-worker.exe`,
+  or `~/.local/share/git-guard/bin/git-guard-identity-worker.exe`), invoking it
+  directly with no `uv` or Python runtime. An explicit
+  `GIT_GUARD_IDENTITY_WORKER_BIN` that is missing or non-executable fails closed
+  (exit 3) and never falls back. When no compiled Rust binary is installed (or
+  when `GIT_GUARD_IDENTITY_WORKER_MODE=python` is set), Windows retains
+  [`identity_worker.py`](../hooks/common/identity_worker.py), because an MSYS
+  signal does not reach native descendants and a Job object needs its Win32
+  calls; that fallback needs **uv and an already installed Python 3.10+**.
+  Explicitly setting `GIT_GUARD_IDENTITY_WORKER_BIN` also lets POSIX hosts test
+  or select the compiled Rust supervisor while leaving the default POSIX route
+  on `gg_verify_native`.
 
 #### Native route parity with the worker
 
@@ -216,10 +228,14 @@ clock guarantee. Catchable SIGINT/SIGTERM cancellation is deferred until owned
 cleanup is armed; uncatchable termination such as POSIX SIGKILL cannot run that
 cleanup. Each cleanup wait has a two-second budget.
 
-Run `sh tests/run.sh identity_verify identity_hooks identity_worker native_no_interpreter`. The
+Run `sh tests/run.sh identity_verify identity_hooks identity_worker identity_worker_rust native_no_interpreter`. The
 [`worker selector`](../tests/34-identity-worker.t.sh) and its
 [`stdlib controls`](../tests/test_identity_worker.py) protect deadlines, partial
-results, binary/argument preservation, output overflow and descendant cleanup.
+results, binary/argument preservation, output overflow and descendant cleanup;
+[`48-identity-worker-rust.t.sh`](../tests/48-identity-worker-rust.t.sh) runs the
+Rust crate's unit/containment tests, side-by-side differential parity against
+`identity_worker.py`, and interpreter-free `identity.sh` integration via
+`GIT_GUARD_IDENTITY_WORKER_BIN`.
 Its synthetic signature backend proves orchestration only; `identity_verify`
 uses real throwaway SSH signatures for cryptographic positive/negative controls.
 Native Windows and Linux exercise their different containment implementations.

@@ -1,0 +1,11 @@
+[package]
+name = "git-guard-identity-worker"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Zero-dependency bounded process supervisor for git-guard SSH signature verification"
+
+[dependencies]
+
+[lints.clippy]
+pedantic = "warn"

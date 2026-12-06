@@ -61,6 +61,7 @@ export CLAUDECODE='' CLAUDE_CODE_ENTRYPOINT='' CODEX_THREAD_ID='' GIT_GUARD_AGEN
 # so the hooks see their defaults. (KEY_n/VALUE_n are inert without COUNT.)
 unset GIT_CONFIG_COUNT
 export GIT_GUARD_IDENTITY='' GIT_GUARD_ALLOWED_SIGNERS='' GIT_GUARD_IDENTITY_KEYDIR='' GIT_GUARD_HOST=''
+export GIT_GUARD_IDENTITY_WORKER_BIN='' GIT_GUARD_IDENTITY_WORKER_MODE=''
 
 # Per-suite temp root, cleaned on exit (covers any repo a case forgot to remove).
 GG_T_TMPROOT="$(mktemp -d "${TMPDIR:-/tmp}/git-guard-tests.XXXXXX")"
@@ -164,6 +165,7 @@ t_case_identity_cli
 t_case_identity_verify
 t_case_identity_hooks
 t_case_identity_worker
+t_case_identity_worker_rust
 t_case_native_no_interpreter
 t_case_native_staged_mandate
 t_case_secret_scan
