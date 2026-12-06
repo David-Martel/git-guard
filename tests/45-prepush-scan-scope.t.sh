@@ -12,7 +12,8 @@
 # fetches it after normalising the URL (scheme/SSH equivalence only for
 # well-known single-namespace forges with git@ SSH userinfo, same-scheme
 # host and scheme case for unauthenticated URLs elsewhere, and empty-authority
-# file:/// local paths). Only unambiguous tracking namespaces can bound the scan.
+# file:/// local paths without encoding). Only unambiguous tracking namespaces
+# can bound the scan.
 #
 # What must not change: every commit the destination may not hold is still
 # scanned. A URL that only resembles a remote's (another owner, a longer name,
@@ -247,6 +248,28 @@ SH
     t_ss_check "look-alike '$dest': scans all 6 commits (scanned $t_ss_count)" \
       t_ss_got 6
   done
+
+  # Encoding is exact-match only. These fictitious locations are never contacted.
+  encoded_url='file:///fixture/label%58.git'
+  encoded_path='/fixture/label%58.git'
+  (
+    cd "$r" &&
+      git config remote.fixture_encoded.url "$encoded_url" &&
+      git config remote.fixture_encoded.fetch '+refs/heads/*:refs/remotes/fixture_encoded/*' &&
+      git update-ref refs/remotes/fixture_encoded/main "$base"
+  ) || { t_fail "encoded destination fixture"; return 1; }
+  t_ss_scan "$encoded_path" "$encoded_path" "$clean"
+  t_ss_check "encoded destination: different spelling preserves the full scan" t_ss_got 6
+  t_ss_check "encoded destination: recorder sees the published fixture tip" \
+    grep -qx "$base" "$t_ss_stub/scanned"
+  t_ss_scan "$encoded_url" "$encoded_url" "$clean"
+  t_ss_check "encoded destination: exact match scans just the new commit" t_ss_got 1
+  t_ss_check "encoded destination: recorder sees the new commit" \
+    grep -qx "$expect_new" "$t_ss_stub/scanned"
+  git -C "$r" config remote.fixture_encoded.url "$encoded_path" || return 1
+  t_ss_scan "$encoded_url" "$encoded_url" "$clean"
+  t_ss_check "encoded destination: reverse comparison also preserves the full scan" t_ss_got 6
+  git -C "$r" config --remove-section remote.fixture_encoded || return 1
 
   # Inert commits and the scanner recorder exercise tracking ownership without
   # any transfer. A branch-shaped child ref is ambiguous in both namespaces.

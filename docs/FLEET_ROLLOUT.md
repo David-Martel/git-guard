@@ -148,6 +148,8 @@ SCP root-absolute (`host:/abs`) path, a trailing `/.git` segment, a non-`git`
 SSH user, another owner, or a look-alike host never match. Local paths (and
 empty-authority `file:///abs` URLs, never authority-bearing `file://host/...` or
 `file:////...`) match only their own spelling apart from trailing slashes.
+Any destination spelling containing `%` requires exact equality. Git can decode
+URL escapes while treating the same characters in a local path literally.
 A `pushurl` outside known fetch repositories has no tracking match. Nested remote names or
 custom fetch destinations can make tracking ownership ambiguous. In that case,
 the scan uses the old values reported by the destination. For a new branch

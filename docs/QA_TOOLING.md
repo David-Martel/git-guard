@@ -98,14 +98,16 @@ with a recording scanner. They check that a push by URL and a pushurl twin scan
 only the new commit on allowlisted single-namespace forges (`github.com`,
 `gitlab.com`, `bitbucket.org`), unauthenticated web URLs with equivalent host
 and scheme spelling, and empty-authority `file:///abs` local paths. Look-alike
-URLs and ambiguous tracking namespaces exercise the fallback in local fixtures.
+URLs, percent-encoded spellings, and ambiguous tracking namespaces exercise the
+fallback in local fixtures. Identical percent-bearing URLs still use tracked
+history. The recording scanner checks the commit identities in both cases.
 The suite also checks the unknown-destination warning and the refusal of local
 pushes containing the existing synthetic secret fixture. Independent review is
 pending for the changed controls.
 The control file SHA-256 is
-`5777a3e30c02b7f84b76d7a59d5c0304149a7245ef8aa26b152b42a7ddf4ffb3`.
+`383ce625d94d8b5ea4577fb8d19a195fa2a43ff16881a0a1fb9459eabdebfe4a`.
 The hook SHA-256 is
-`aa28a83a9b9b53dd384c12de593f3f11f96cf5a19fd6a1ab850435707ef89692`.
+`71484410b9412390ddd3afb86e69d2afbb08b1e1e95a92836a30b5ef5d541052`.
 
 ### Bypass / escape hatches (documented, not accidental)
 - `LEFTHOOK=0 git commit …` — short-circuits the stub BEFORE the git-guard block

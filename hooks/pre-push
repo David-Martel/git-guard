@@ -220,7 +220,9 @@ fi
 # root-absolute (host:/abs) paths, and trailing "/.git" path segments get none.
 # Local paths (and empty-authority file:///abs URLs, never authority-bearing
 # file://host/... or file:////...) keep their exact spelling apart from trailing
-# slashes (repo and repo.git are two directories). A wrong key would skip
+# slashes (repo and repo.git are two directories). Percent-bearing strings use
+# exact comparison because Git can decode URL escapes while local paths are
+# literal. A wrong key would skip
 # scanning commits the destination does not hold; a missed match only scans
 # more. So every doubtful form misses.
 git_guard_url_key() {
@@ -228,7 +230,7 @@ git_guard_url_key() {
   # An HTTP client ends the authority at ? or # (and some at \), so the host
   # after the last @ would not be the host it connects to: no key.
   case "$_gk_url" in
-    '' | *[[:space:]]* | *::* | *[?#]* | *\\*) return 0 ;;
+    '' | *[[:space:]]* | *::* | *[?#%]* | *\\*) return 0 ;;
   esac
   _gk_scheme=""; _gk_kind=""; _gk_auth=""; _gk_path=""; _gk_user=""; _gk_host=""; _gk_ns=""
   case "$_gk_url" in
