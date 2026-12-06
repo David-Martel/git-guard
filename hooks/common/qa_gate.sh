@@ -149,7 +149,7 @@ qa_cfg_malformed() {
 # form a human writes in a .qa-gate.conf), checked before the dots->underscores
 # transform.
 # ----------------------------------------------------------------------------
-QA_KNOWN_KEYS="qa.enabled nul_cleanup astgrep astgrep_panics astgrep_autofix rust.fmt rust.clippy python.ruff_check python.ruff_format python.mypy python.basedpyright shell.shellcheck csharp.format powershell.astgrep powershell.psscriptanalyzer validate.json validate.yaml largefile largefile_kb rules_dir preserve_exemption"
+QA_KNOWN_KEYS="qa.enabled nul_cleanup astgrep astgrep_panics astgrep_autofix rust.fmt rust.clippy python.ruff_check python.ruff_format python.mypy python.basedpyright shell.shellcheck csharp.format cpp.clang_format powershell.astgrep powershell.psscriptanalyzer validate.json validate.yaml largefile largefile_kb rules_dir preserve_exemption policy.python_min_version policy.retired_vigil_ref"
 # Quality-mandate keys (hooks/common/mandate_scan.py RULES; docs/QA_TOOLING.md
 # "Quality mandate"). Read by mandate_scan.sh through `--get-prefix mandate.`,
 # never via qa_cfg here. Rule ids are underscore-only: the loader evals
@@ -448,7 +448,7 @@ qa_restage_safe() {
     qa_warn "auto-fixed '$f' but it was partially staged — re-stage manually (NOT auto-added to avoid swallowing unstaged edits)."
     return 0
   fi
-  git add -- "$f" 2>/dev/null && qa_info "re-staged auto-fixed file: $f"
+  git --literal-pathspecs add -- "$f" 2>/dev/null && qa_info "re-staged auto-fixed file: $f"
 }
 
 have() { command -v "$1" >/dev/null 2>&1; }
@@ -802,6 +802,77 @@ qa_check_nul() {
 # ast-grep's own `files:` globs handle per-language file targeting, so we pass
 # ALL staged source files and let the rules self-gate by language/path.
 # ----------------------------------------------------------------------------
+qa_astgrep_staged_ids() (
+  # Scan the index, including the caller's alternate GIT_INDEX_FILE. Copy raw
+  # blobs under their original paths so file globs still apply and neither
+  # checkout filters nor symlinks can substitute working-tree contents.
+  staged_dir="$(mktemp -d "${TMPDIR:-/tmp}/git-guard-astgrep.XXXXXX")" || exit 1
+  trap 'rm -rf -- "$staged_dir"' EXIT
+  config_dir="$(cd "$(dirname "$QA_SGCONFIG")" && pwd -P)" || exit 1
+  staged_scanner="$(command -v "$QA_SG")" || exit 1
+  case "$staged_scanner" in
+    /*|[a-zA-Z]:/*) : ;;
+    */*) staged_scanner="$PWD/$staged_scanner" ;;
+  esac
+  for staged_path do
+    case "$staged_path" in
+      */*)
+        staged_parent="$staged_dir/${staged_path%/*}"
+        [ -d "$staged_parent" ] || mkdir -p -- "$staged_parent" || exit 1 ;;
+    esac
+    git cat-file blob ":$staged_path" > "$staged_dir/$staged_path" || exit 1
+  done
+
+  staged_findings="$(
+    cd "$staged_dir" || exit 2
+    "$staged_scanner" scan -c "$config_dir/${QA_SGCONFIG##*/}" --json=compact -- "$@"
+  )"
+  scan_status=$?
+  case "$scan_status" in 0|1) : ;; *) exit 1 ;; esac
+  case "$staged_findings" in
+    '[]') [ "$scan_status" -eq 0 ] ;;
+    '['*']')
+      staged_ids="$(printf '%s\n' "$staged_findings" | qa_sg_rule_ids)"
+      [ -n "$staged_ids" ] || exit 1
+      printf '%s\n' "$staged_ids" ;;
+    *) exit 1 ;;
+  esac
+)
+
+qa_astgrep_autofix() {
+  # Do not rewrite files with local work. Query each literal path so Git's
+  # quoting and pathspec expansion cannot misclassify unusual filenames.
+  ag_fix_files="$(
+    for ag_path do
+      # H is an ordinary indexed path. Skip entries hidden from git diff by
+      # assume-unchanged (lowercase) or skip-worktree (S).
+      ag_status="$(git --literal-pathspecs ls-files -v -- "$ag_path")"
+      if [ -f "$ag_path" ] && [ ! -L "$ag_path" ] &&
+        [ "${ag_status%% *}" = H ] &&
+        git --literal-pathspecs diff --quiet --no-ext-diff -- "$ag_path"; then
+        printf '%s\n' "$ag_path"
+      else
+        qa_warn "skipping ast-grep autofix for '$ag_path': worktree is not a clean regular index entry."
+      fi
+    done
+  )"
+  [ -n "$ag_fix_files" ] || return 0
+  # shellcheck disable=SC2086  # split only at newlines, as in qa_astgrep_run
+  qa_ifs_lines; set -- $ag_fix_files; qa_ifs_restore
+
+  ag_pre="$($QA_SG scan -c "$QA_SGCONFIG" --json=compact -- "$@" 2>/dev/null | qa_sg_rule_ids)"
+  [ -n "$ag_pre" ] || return 0
+  # Capture the partial set before rewrites make fixed files appear unstaged.
+  QA_ORIG_PARTIAL="$(qa_partial_files)"; QA_ORIG_PARTIAL_DONE=1
+  qa_dbg "autofix pass (-U)"
+  "$QA_SG" scan -c "$QA_SGCONFIG" -U -- "$@" >/dev/null 2>&1 || true
+  for ag_path do
+    if ! git --literal-pathspecs diff --quiet --no-ext-diff -- "$ag_path"; then
+      qa_restage_safe "$ag_path"
+    fi
+  done
+}
+
 qa_astgrep_run() {
   master="$(qa_cfg astgrep warn)"
   [ "$master" = "off" ] && { qa_dbg "astgrep off"; return 0; }
@@ -821,25 +892,14 @@ qa_astgrep_run() {
   # 1. Auto-fix pass (OPT-IN). Default OFF: a fix: like println!->tracing::info!
   #    would silently create a NON-COMPILING commit in repos without `tracing`.
   if [ "$(qa_cfg astgrep_autofix off)" = "on" ]; then
-    pre="$($QA_SG scan -c "$QA_SGCONFIG" --json=compact "$@" 2>/dev/null | qa_sg_rule_ids)"
-    if [ -n "$pre" ]; then
-      # Snapshot the partial set NOW, BEFORE -U rewrites anything (the lazy
-      # snapshot would otherwise fire after the rewrite and mis-flag every fixed
-      # file as partial).
-      QA_ORIG_PARTIAL="$(qa_partial_files)"; QA_ORIG_PARTIAL_DONE=1
-      qa_dbg "autofix pass (-U)"
-      "$QA_SG" scan -c "$QA_SGCONFIG" -U "$@" >/dev/null 2>&1 || true
-      for f in "$@"; do
-        # only restage files ast-grep actually changed (now showing unstaged)
-        if git diff --name-only -- "$f" 2>/dev/null | grep -qxF -- "$f"; then
-          qa_restage_safe "$f"
-        fi
-      done
-    fi
+    qa_astgrep_autofix "$@"
   fi
 
-  # 2. Detection pass: one scan, classify by ruleId.
-  ids="$($QA_SG scan -c "$QA_SGCONFIG" --json=compact "$@" 2>/dev/null | qa_sg_rule_ids)"
+  # 2. Detection pass: scan the resulting index, then classify by ruleId.
+  if ! ids="$(qa_astgrep_staged_ids "$@")"; then
+    qa_block "ast-grep could not scan the staged source files."
+    return 0
+  fi
   [ -n "$ids" ] || return 0
   for rid in $ids; do
     case " $rid " in
@@ -1191,6 +1251,79 @@ qa_check_shell() {
 }
 
 # ----------------------------------------------------------------------------
+# CHECK: C/C++ (clang-format --dry-run --Werror on staged index content -> warn)
+# ----------------------------------------------------------------------------
+qa_check_cpp() {
+  files="$(qa_staged_match '\.(c|h|cc|cpp|cxx|hh|hpp|hxx)$')"
+  [ -n "$files" ] || return 0
+  mode="$(qa_cfg cpp.clang_format warn)"
+  [ "$mode" = "off" ] && return 0
+  have clang-format || { qa_dbg "clang-format absent"; return 0; }
+  _cpp_tmp="$(mktemp "${TMPDIR:-/tmp}/qa-cpp.XXXXXX")" || {
+    qa_block "clang-format gate: cannot create temp file."
+    return 0
+  }
+  _bad=""
+  _read_err=""
+  qa_ifs_lines
+  for f in $files; do
+    case "$f" in
+      vendor/*|*/vendor/*|_vendor/*|*/_vendor/*|third_party/*|*/third_party/*|external*/*|*/external*/*) continue ;;
+    esac
+    _mode="$(git -C "$REPO_ROOT" ls-files --stage -- "$f" 2>/dev/null | awk 'NR==1 { print $1 }')"
+    case "$_mode" in
+      100644|100755) ;;
+      *) continue ;;
+    esac
+    if ! git -C "$REPO_ROOT" show ":$f" > "$_cpp_tmp" 2>/dev/null; then
+      _read_err="${_read_err}${_read_err:+ }$f"
+      continue
+    fi
+    if ! ( cd "$REPO_ROOT" && clang-format --dry-run --Werror --assume-filename="$f" ) < "$_cpp_tmp" >/dev/null 2>&1; then
+      _bad="${_bad}${_bad:+ }$f"
+    fi
+  done
+  qa_ifs_restore
+  rm -f "$_cpp_tmp"
+  if [ -n "$_read_err" ]; then
+    qa_block "clang-format gate: failed to read staged content for: $_read_err."
+  fi
+  if [ -n "$_bad" ]; then
+    if [ "$mode" = "block" ]; then
+      qa_block "clang-format differences: $_bad."
+    else
+      qa_warn "clang-format would change files (non-blocking): $_bad."
+    fi
+  fi
+}
+
+# ----------------------------------------------------------------------------
+# CHECK: Fleet policy (changed lines in staged diff; zero Python dependency)
+#   - policy.python_min_version: reject newly added Python <=3.12 floors/pins
+#   - policy.retired_vigil_ref:  reject newly added retired vigil-paradigm/ or
+#                                renamed David-Martel/vigil-* GitHub URLs
+# ----------------------------------------------------------------------------
+qa_check_fleet_policy() {
+  _py_mode="$(qa_cfg policy.python_min_version block)"
+  _vigil_mode="$(qa_cfg policy.retired_vigil_ref block)"
+  [ "$_py_mode" = "off" ] && [ "$_vigil_mode" = "off" ] && return 0
+  if [ ! -f "$QA_SELF_DIR/fleet_policy.sh" ]; then
+    qa_block "hooks/common/fleet_policy.sh is missing; reinstall git-guard."
+    return 0
+  fi
+  sh "$QA_SELF_DIR/fleet_policy.sh" \
+    --python-min-version "$_py_mode" \
+    --retired-vigil-ref "$_vigil_mode" \
+    --repo-root "$REPO_ROOT"
+  _fp_rc=$?
+  if [ "$_fp_rc" -eq 1 ]; then
+    QA_FAILED=1
+  elif [ "$_fp_rc" -ne 0 ]; then
+    qa_block "fleet_policy.sh failed (exit $_fp_rc)."
+  fi
+}
+
+# ----------------------------------------------------------------------------
 # CHECK: C# (dotnet format if available -> warn)
 # ----------------------------------------------------------------------------
 qa_check_csharp() {
@@ -1539,8 +1672,13 @@ qa_main() {
   qa_check_shell
   qa_check_python
   qa_check_rust
+  qa_check_cpp
   qa_check_csharp
   qa_check_powershell
+
+  # Fleet policy on changed lines of the staged diff (Python >=3.14 floor +
+  # retired vigil-paradigm / renamed David-Martel/vigil-* URLs).
+  qa_check_fleet_policy
 
   # ast-grep: ONE batched scan over core/security/rust/csharp/powershell rules.
   # Rules self-gate by language via their `language:`/`files:` fields. Trio
