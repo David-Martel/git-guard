@@ -79,13 +79,33 @@ The [pre-push hook](../hooks/pre-push) reads up to 501 commits in the
 destination-relative range. Through 500 commits it uses that list directly.
 For a larger range it counts all new commits for the diagnostic and scans
 the same newest 500. A failed traversal blocks the push before scanning.
+The range excludes tracking refs when a matching fetch URL and an unambiguous
+standard fetch namespace establish the destination's history. The known forge
+allowlist permits cross-transport, `.git` suffix, and trailing slash variants.
+Other web endpoints retain the literal path. Their authenticated URLs require an
+exact string match. Nested remote names with overlapping tracking namespaces and
+custom fetch refspecs fall back to the destination's reported old values. For a
+new ref without verified tracking history, the warning explains the fallback and
+gives the commit count. It omits the URL because URLs can contain credentials.
+See [FLEET_ROLLOUT.md §5](FLEET_ROLLOUT.md#5-what-pre-push-re-checks).
 
 The [range controls](../tests/40-prepush-content-and-bare.t.sh) exercise
 empty, below-cap, exact-cap, and larger ranges and failures in either
 traversal. Independent review is pending. The control file SHA-256 is
 `43b3abe48ba0aed0a59675b84ab377b9c11e2cb86a03d570de97a2af2223b0b3`.
+The [destination controls](../tests/45-prepush-scan-scope.t.sh) run the hook
+with a recording scanner. They check that a push by URL and a pushurl twin scan
+only the new commit on allowlisted single-namespace forges (`github.com`,
+`gitlab.com`, `bitbucket.org`), unauthenticated web URLs with equivalent host
+and scheme spelling, and empty-authority `file:///abs` local paths. Look-alike
+URLs and ambiguous tracking namespaces exercise the fallback in local fixtures.
+The suite also checks the unknown-destination warning and the refusal of local
+pushes containing the existing synthetic secret fixture. Independent review is
+pending for the changed controls.
+The control file SHA-256 is
+`5777a3e30c02b7f84b76d7a59d5c0304149a7245ef8aa26b152b42a7ddf4ffb3`.
 The hook SHA-256 is
-`0909082baac65a63d75b45019e4144eaaf4cae6a2a87b7a205235535776758c5`.
+`aa28a83a9b9b53dd384c12de593f3f11f96cf5a19fd6a1ab850435707ef89692`.
 
 ### Bypass / escape hatches (documented, not accidental)
 - `LEFTHOOK=0 git commit …` — short-circuits the stub BEFORE the git-guard block
