@@ -91,13 +91,18 @@ traversal. Independent review is pending. The control file SHA-256 is
 `43b3abe48ba0aed0a59675b84ab377b9c11e2cb86a03d570de97a2af2223b0b3`.
 The [destination controls](../tests/45-prepush-scan-scope.t.sh) run the hook
 with a recording scanner. They check that a push by URL and a pushurl twin scan
-only the new commit, that look-alike URLs scan the whole history, and that the
-unknown-destination warning appears. Real pushes check that a secret in a new
-commit is still refused on each route. Independent review is pending. The
-control file SHA-256 is
-`a703e8d221b40a54b5a67c203a219b2825659d23b6c555518e91f14f42345d2f`.
+only the new commit on allowlisted single-namespace forges (`github.com`,
+`gitlab.com`, `bitbucket.org`), same-scheme HTTP(S) spelling variants, and
+empty-authority `file:///abs` local paths; that look-alike URLs, trailing
+`/.git` segments, authority-bearing `file://` URLs, non-`git` SSH users, and
+non-forge SSH/SCP URLs across schemes or users scan the whole history; and that
+the unknown-destination warning appears. Real pushes check that a secret is
+still refused on each route, including when an unrelated authority-bearing
+`file://` remote shares a relative path suffix. Independent review is pending.
+The control file SHA-256 is
+`fc4d4ee81b477c81732ed33f94ed5521500a7301bdca7fd9200fab44ed1701d6`.
 The hook SHA-256 is
-`2b104a9b5a1a37ae4962446b106bff7531b1af94dced4279391ddff243a1e555`.
+`8dd2401202a646a55baae4ac68f4e4591747dfe4ff1c2f0582a2d4e17de4c789`.
 
 ### Bypass / escape hatches (documented, not accidental)
 - `LEFTHOOK=0 git commit …` — short-circuits the stub BEFORE the git-guard block

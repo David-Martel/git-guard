@@ -205,14 +205,23 @@ fi
 
 # git_guard_url_key URL — print the key under which URL is compared with a
 # remote's fetch URL, or nothing when URL has no form this hook normalises
-# (then only the exact string matches). Two network URLs get one key when they
-# differ only in scheme (https, http, ssh, git, scp-like user@host:path),
-# userinfo, host case, a trailing ".git" or trailing slashes: the forms one
-# hosted repository is fetched and pushed under. A port stays in the key, a
-# home-relative path (~ or scp-like /abs) gets none, and a local path keeps
-# its exact spelling apart from trailing slashes (repo and repo.git are two
-# directories). A wrong key would skip scanning commits the destination does
-# not hold; a missed match only scans more. So every doubtful form misses.
+# (then only the exact string matches).
+#
+# On well-known single-namespace forges (github.com, gitlab.com, bitbucket.org),
+# https, http, git, ssh://git@host/path (including git+ssh / ssh+git) and
+# SCP-like git@host:path share one key, ignoring host case, HTTP(S) userinfo,
+# a trailing ".git" suffix, and trailing slashes. On other hosts, https/http/git
+# normalise only within the same scheme, while SSH/SCP URLs get no key (only the
+# exact string matches): on standard SSH servers, SCP-like user@host:rel is
+# relative to that user's home directory whereas ssh://user@host/abs and
+# host:/abs are root-absolute, and different users or repo vs repo.git paths are
+# distinct repositories. A port stays in the key, home-relative (~) paths, SCP
+# root-absolute (host:/abs) paths, and trailing "/.git" path segments get none.
+# Local paths (and empty-authority file:///abs URLs, never authority-bearing
+# file://host/... or file:////...) keep their exact spelling apart from trailing
+# slashes (repo and repo.git are two directories). A wrong key would skip
+# scanning commits the destination does not hold; a missed match only scans
+# more. So every doubtful form misses.
 git_guard_url_key() {
   _gk_url="$1"
   # An HTTP client ends the authority at ? or # (and some at \), so the host
@@ -220,14 +229,29 @@ git_guard_url_key() {
   case "$_gk_url" in
     '' | *[[:space:]]* | *::* | *[?#]* | *\\*) return 0 ;;
   esac
+  _gk_scheme=""; _gk_kind=""; _gk_auth=""; _gk_path=""; _gk_user=""; _gk_host=""; _gk_ns=""
   case "$_gk_url" in
     *://*)
       _gk_scheme="$(printf '%s' "${_gk_url%%://*}" | tr '[:upper:]' '[:lower:]')"
       _gk_rest="${_gk_url#*://}"
       case "$_gk_scheme" in
-        file) _gk_kind=local; _gk_path="$_gk_rest" ;;
-        https | http | ssh | git | git+ssh | ssh+git)
-          _gk_kind=net
+        file)
+          # Only empty-authority file:///abs maps to a local path. Any
+          # authority-bearing form (file://localhost/..., file://C:/...) or
+          # double-slash root/UNC form (file:////...) gets no key.
+          case "$_gk_rest" in
+            //*) return 0 ;;
+            /*) _gk_kind=local; _gk_path="$_gk_rest" ;;
+            *) return 0 ;;
+          esac ;;
+        https | http | git)
+          _gk_kind=web
+          _gk_auth="${_gk_rest%%/*}"
+          [ "$_gk_auth" != "$_gk_rest" ] || return 0
+          _gk_path="/${_gk_rest#*/}"
+          case "$_gk_path" in /~*) return 0 ;; esac ;;
+        ssh | git+ssh | ssh+git)
+          _gk_kind=ssh
           _gk_auth="${_gk_rest%%/*}"
           [ "$_gk_auth" != "$_gk_rest" ] || return 0
           _gk_path="/${_gk_rest#*/}"
@@ -240,8 +264,9 @@ git_guard_url_key() {
       case "$_gk_auth" in
         */*) _gk_kind=local; _gk_path="$_gk_url" ;;      # ./a:b is a path
         *)
-          _gk_kind=net
+          _gk_kind=scp
           _gk_path="${_gk_url#*:}"
+          # Reject SCP root-absolute (/abs), home-relative (~), or empty path.
           case "$_gk_path" in /* | ~* | '') return 0 ;; esac
           _gk_path="/$_gk_path" ;;
       esac ;;
@@ -255,15 +280,39 @@ git_guard_url_key() {
     printf 'local %s\n' "$_gk_path"
     return 0
   fi
-  # The host follows the LAST @: https://github.com@evil.example/ is evil.example.
-  _gk_host="$(printf '%s' "${_gk_auth##*@}" | tr '[:upper:]' '[:lower:]')"
-  _gk_path="${_gk_path%.git}"
-  while :; do
-    case "$_gk_path" in ?*/) _gk_path="${_gk_path%/}" ;; *) break ;; esac
-  done
+  # Separate optional userinfo from host (the host follows the LAST @:
+  # https://github.com@evil.example/ has host evil.example).
+  case "$_gk_auth" in
+    *@*)
+      _gk_user="${_gk_auth%@*}"
+      _gk_host="${_gk_auth##*@}" ;;
+    *)
+      _gk_user=""
+      _gk_host="$_gk_auth" ;;
+  esac
+  _gk_host="$(printf '%s' "$_gk_host" | tr '[:upper:]' '[:lower:]')"
   case "$_gk_host" in '' | *[/@]*) return 0 ;; esac
-  case "$_gk_path" in '' | / | //*) return 0 ;; esac
-  printf 'net %s%s\n' "$_gk_host" "$_gk_path"
+  if [ "$_gk_kind" = ssh ] || [ "$_gk_kind" = scp ]; then
+    # Only well-known single-namespace forges equate git@ SSH/SCP URLs with
+    # HTTPS/git URLs. Non-forge hosts and non-git SSH users stay fail-closed.
+    case "$_gk_host" in
+      github.com | gitlab.com | bitbucket.org) ;;
+      *) return 0 ;;
+    esac
+    [ "$_gk_user" = git ] || return 0
+    _gk_ns=net
+  else
+    case "$_gk_host" in
+      github.com | gitlab.com | bitbucket.org) _gk_ns=net ;;
+      *) _gk_ns="$_gk_scheme" ;;
+    esac
+  fi
+  case "$_gk_path" in
+    '' | / | *//* | */.git) return 0 ;;
+  esac
+  _gk_path="${_gk_path%.git}"
+  case "$_gk_path" in '' | / | *//*) return 0 ;; esac
+  printf '%s %s%s\n' "$_gk_ns" "$_gk_host" "$_gk_path"
 }
 
 # git_guard_destination_remotes URL — print each configured remote with one
