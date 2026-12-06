@@ -17,8 +17,10 @@
 
 # Run a hook copy against a fixture root. MSYSTEM forces audit-only mode on
 # every platform, so no fixture file is ever removed and runs are comparable.
+# Audit-only mode lists Git-visible paths instead of walking (tests/46);
+# GIT_GUARD_NUL_SCAN=walk keeps this category on the walk it protects.
 gg_scope_run() {
-  (cd "$2" && MSYSTEM=MINGW64 NUKENUL_MANDATORY=1 sh "$1" >"$3" 2>&1)
+  (cd "$2" && MSYSTEM=MINGW64 GIT_GUARD_NUL_SCAN=walk NUKENUL_MANDATORY=1 sh "$1" >"$3" 2>&1)
 }
 
 # Sorted diagnostics, minus the pre-pass notices (the only intended difference).
@@ -192,7 +194,7 @@ t_case_reserved_path_nested_scope() {
   else t_fail "an audit-only run removed a fixture file"; fi
 
   # Two physical walks (pre-pass + candidate scan) and no per-directory shell.
-  (cd "$r" && MSYSTEM=MINGW64 sh -x "$gg_scope_new" >"$gg_scope_tmp/trace.log" 2>&1)
+  (cd "$r" && MSYSTEM=MINGW64 GIT_GUARD_NUL_SCAN=walk sh -x "$gg_scope_new" >"$gg_scope_tmp/trace.log" 2>&1)
   gg_scope_walks="$(grep -cE '^\+ (/usr/bin/find|find) ' "$gg_scope_tmp/trace.log" || true)"
   t_expect_rc 2 "$gg_scope_walks" "exactly two find walks (scope pre-pass + candidate scan)"
   if grep -q '^+ nested_scope_mode=listed' "$gg_scope_tmp/trace.log" && ! grep -q WARN_SCOPE_FALLBACK "$gg_scope_tmp/trace.log"; then

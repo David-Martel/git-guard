@@ -193,8 +193,10 @@ t_case_fleet_versions
 t_case_reserved_path_safety
 t_case_reserved_path_inventory
 t_case_reserved_path_nested_scope
+t_case_reserved_path_visible
 t_case_preserve_exemption
 t_case_gate_controls
+t_case_qa_gate_process_count
 t_case_hygiene
 t_case_hygiene_partial_remove
 t_case_sync
