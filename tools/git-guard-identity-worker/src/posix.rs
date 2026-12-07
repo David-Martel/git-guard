@@ -131,8 +131,8 @@ pub fn run(
     output: &Path,
     error: &Path,
 ) -> Result<u32, SupervisorError> {
-    let program = command
-        .first()
+    let (program, args) = command
+        .split_first()
         .ok_or_else(|| SupervisorError::Runtime("signature command is empty".to_owned()))?;
 
     #[cfg(target_os = "linux")]
@@ -146,7 +146,7 @@ pub fn run(
     let stderr_child = stderr_file.try_clone()?;
 
     let mut cmd = Command::new(program);
-    cmd.args(&command[1..])
+    cmd.args(args)
         .stdin(Stdio::from(stdin_file))
         .stdout(Stdio::from(stdout_child))
         .stderr(Stdio::from(stderr_child));

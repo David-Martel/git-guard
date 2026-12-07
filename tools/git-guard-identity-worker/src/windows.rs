@@ -445,11 +445,10 @@ fn run_inside_job(
     let stdout_file = File::create(output)?;
     let stderr_file = File::create(error)?;
 
-    let handles = [
-        stdin_file.as_raw_handle().cast::<c_void>(),
-        stdout_file.as_raw_handle().cast::<c_void>(),
-        stderr_file.as_raw_handle().cast::<c_void>(),
-    ];
+    let stdin_handle = stdin_file.as_raw_handle().cast::<c_void>();
+    let stdout_handle = stdout_file.as_raw_handle().cast::<c_void>();
+    let stderr_handle = stderr_file.as_raw_handle().cast::<c_void>();
+    let handles = [stdin_handle, stdout_handle, stderr_handle];
     for handle in handles {
         if handle.is_null() || handle == INVALID_HANDLE_VALUE {
             return Err(SupervisorError::Runtime(
@@ -457,7 +456,10 @@ fn run_inside_job(
             ));
         }
     }
-    if handles[0] == handles[1] || handles[0] == handles[2] || handles[1] == handles[2] {
+    if stdin_handle == stdout_handle
+        || stdin_handle == stderr_handle
+        || stdout_handle == stderr_handle
+    {
         return Err(SupervisorError::Runtime(
             "signature stdio handles must be distinct".to_owned(),
         ));
@@ -475,9 +477,9 @@ fn run_inside_job(
     startup.startup_info.cb = u32::try_from(size_of::<StartupInfoExW>())
         .map_err(|_| SupervisorError::Runtime("startup info size overflow".to_owned()))?;
     startup.startup_info.dw_flags = STARTF_USESTDHANDLES;
-    startup.startup_info.h_std_input = handles[0];
-    startup.startup_info.h_std_output = handles[1];
-    startup.startup_info.h_std_error = handles[2];
+    startup.startup_info.h_std_input = stdin_handle;
+    startup.startup_info.h_std_output = stdout_handle;
+    startup.startup_info.h_std_error = stderr_handle;
     startup.lp_attribute_list = attr_list.as_mut_ptr();
 
     // SAFETY: Output struct zero-initialized before `CreateProcessW`.
@@ -535,8 +537,8 @@ fn run_inside_job(
 }
 
 fn prepare_launch(command: &[OsString]) -> Result<(PathBuf, Vec<u16>), SupervisorError> {
-    let program = command
-        .first()
+    let (program, args) = command
+        .split_first()
         .ok_or_else(|| SupervisorError::Runtime("signature command is empty".to_owned()))?;
     for arg in command {
         if arg.encode_wide().any(|u| u == 0) {
@@ -549,15 +551,15 @@ fn prepare_launch(command: &[OsString]) -> Result<(PathBuf, Vec<u16>), Superviso
     let resolved = resolve_executable(program)?;
     if is_batch_file(&resolved) {
         validate_batch_arg(resolved.as_os_str())?;
-        for arg in &command[1..] {
+        for arg in args {
             validate_batch_arg(arg)?;
         }
         let cmd_exe = resolve_cmd_exe()?;
-        let cmdline = build_batch_cmdline(&cmd_exe, &resolved, &command[1..]);
+        let cmdline = build_batch_cmdline(&cmd_exe, &resolved, args);
         return Ok((cmd_exe, cmdline));
     }
 
-    let cmdline = build_windows_cmdline(resolved.as_os_str(), &command[1..]);
+    let cmdline = build_windows_cmdline(resolved.as_os_str(), args);
     Ok((resolved, cmdline))
 }
 
