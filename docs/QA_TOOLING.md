@@ -137,6 +137,8 @@ branch. "Unset" means the default behaviour applies.
 | `GIT_GUARD_PRECOMMIT_SUBMODULES` | `hooks/common/precommit-provider.sh` (via `pre-push`) | Submodule policy of the declared pre-commit pre-push route: `validate` (default) checks each gitlink recursively, `refuse` refuses any gitlink. Beats `git config gitGuard.precommitSubmodules`; any other value refuses. |
 | `GIT_GUARD_HYGIENE` | `hooks/common/hygiene.sh` (via `pre-push`, `post-checkout`) | Backlog-limit mode for this invocation: `off`, `warn` or `enforce`. Beats `git config hygiene.mode`; an unknown value means `warn`. See §12. |
 | `GIT_GUARD_HYGIENE_GH` | `hooks/common/hygiene.sh` | `gh` executable for the open-PR count (tests stub it). |
+| `GIT_GUARD_IDENTITY_WORKER_BIN` | `hooks/common/identity.sh`, `install.sh` | Explicit path to a compiled `git-guard-identity-worker` Rust binary (`tools/git-guard-identity-worker`). Takes highest priority over auto-discovered release/installed binaries and fails closed (exit 3 at verify time; exit 2 in `install.sh` promotion gate) when missing, non-executable, or failing `--check-runtime`. |
+| `GIT_GUARD_IDENTITY_WORKER_MODE` | `hooks/common/identity.sh`, `install.sh` | Set to `python` to force the legacy `uv` + `hooks/common/identity_worker.py` path instead of a compiled Rust worker binary during both verification and `install.sh` promotion gating. |
 | `GIT_GUARD_TEST_PAUSE_AFTER_RESOLVE` | `hooks/pre-commit` | **Test-only** seam (seconds to sleep after the version resolve). Never set it in real use. |
 
 Declared repository providers run after the explicit downstream and executable
@@ -2156,6 +2158,21 @@ Author execution, not an independent review: on Linux (GNU timeout 9.1, uv conta
 the unfixed head failed both tests exactly as CI did (`deadline` missing;
 `verify_native_containment: not found`), and the fixed head passed all 10 worker
 tests. On Windows the worker suite passed with its one POSIX-only skip.
+
+### Standalone Rust identity worker (PR 1)
+
+[`tools/git-guard-identity-worker`](../tools/git-guard-identity-worker/README.md)
+ports [`identity_worker.py`](../hooks/common/identity_worker.py) into a
+zero-dependency standalone Rust binary while keeping `identity_worker.py` and
+`tests/test_identity_worker.py` intact for side-by-side differential parity.
+[`tests/48-identity-worker-rust.t.sh`](../tests/48-identity-worker-rust.t.sh)
+(`t_case_identity_worker_rust`, registered in [`tests/run.sh`](../tests/run.sh))
+checks formatting (when `rustfmt` is present), runs `cargo test --locked`,
+verifies differential parity against `identity_worker.py` (`--check-runtime`,
+stdout/stderr capture, exit code propagation, 124 timeout, 125 >1 MiB cap, and
+exit 2 CLI validation), and exercises real `hooks/common/identity.sh verify`
+via `GIT_GUARD_IDENTITY_WORKER_BIN` with `uv`/`python` tripwire shims and a
+missing-binary fail-closed control.
 
 ## Workflow fork guards (category 37)
 
