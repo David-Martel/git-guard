@@ -1401,7 +1401,8 @@ hyg_sync_checkout() {
   fi
   _fr="$(hyg_sync_fetched "$_rem")"
   [ "$_fr" = "ok" ] || { hyg_sync_note skip "$_wt" "$_br" "fetch-${_fr:-failed} ($_rem)"; return 0; }
-  git -C "$_wt" rev-parse -q --verify "$_up^{commit}" >/dev/null 2>&1 || { hyg_sync_note skip "$_wt" "$_br" upstream-gone; return 0; }
+  # Resolve the upstream once. A concurrent fetch may move the tracking ref.
+  _tip="$(git -C "$_wt" rev-parse -q --verify "$_up^{commit}" 2>/dev/null)" || { hyg_sync_note skip "$_wt" "$_br" upstream-gone; return 0; }
   _gd="$(git -C "$_wt" rev-parse --absolute-git-dir 2>/dev/null)" || { hyg_sync_note skip "$_wt" "$_br" cannot-inspect; return 0; }
   if hyg_op_in_progress "$_gd"; then hyg_sync_note skip "$_wt" "$_br" "in-progress (merge/rebase/cherry-pick/revert/bisect)"; return 0; fi
   [ ! -e "$_gd/index.lock" ] || { hyg_sync_note skip "$_wt" "$_br" "locked: index.lock"; return 0; }
@@ -1414,7 +1415,8 @@ hyg_sync_checkout() {
     else hyg_sync_note skip "$_wt" "$_br" untracked; fi
     return 0
   fi
-  _lr="$(git -C "$_wt" rev-list --left-right --count "HEAD...$_up" 2>/dev/null)" || { hyg_sync_note skip "$_wt" "$_br" count-failed; return 0; }
+  _before="$(git -C "$_wt" rev-parse --verify HEAD 2>/dev/null)" || { hyg_sync_note skip "$_wt" "$_br" cannot-inspect; return 0; }
+  _lr="$(git -C "$_wt" rev-list --left-right --count "$_before...$_tip" 2>/dev/null)" || { hyg_sync_note skip "$_wt" "$_br" count-failed; return 0; }
   _ahead="$(printf '%s' "$_lr" | awk '{print $1}')"; _behind="$(printf '%s' "$_lr" | awk '{print $2}')"
   if [ "${_ahead:-1}" != "0" ]; then hyg_sync_note skip "$_wt" "$_br" "ahead ($_ahead ahead, $_behind behind)"; return 0; fi
   if [ "${_behind:-0}" = "0" ]; then hyg_sync_note current "$_wt" "$_br" up-to-date; return 0; fi
@@ -1424,14 +1426,20 @@ hyg_sync_checkout() {
     unavailable) hyg_sync_note skip "$_wt" "$_br" "cwd-check-unavailable (no Linux /proc)"; return 0 ;;
     ?*) hyg_sync_note skip "$_wt" "$_br" "in-use (pid $_user has its cwd in the tree)"; return 0 ;;
   esac
-  _before="$(git -C "$_wt" rev-parse HEAD 2>/dev/null)"
+  if [ "$(git -C "$_wt" rev-parse --verify HEAD 2>/dev/null)" != "$_before" ] ||
+     [ "$(git -C "$_wt" symbolic-ref -q --short HEAD 2>/dev/null)" != "$_br" ]; then
+    hyg_sync_note skip "$_wt" "$_br" checkout-moved "$_before"; return 0
+  fi
   if [ "$HYG_SYNC_DRY" = "1" ]; then
-    hyg_sync_note would-ff "$_wt" "$_br" "$_behind commit(s) from ${_up#refs/remotes/} (dry run)" "$_before" "$(git -C "$_wt" rev-parse "$_up" 2>/dev/null)"
+    hyg_sync_note would-ff "$_wt" "$_br" "$_behind commit(s) from ${_up#refs/remotes/} (dry run)" "$_before" "$_tip"
     return 0
   fi
-  git -C "$_wt" merge --ff-only --no-overwrite-ignore --quiet "$_up" </dev/null >/dev/null 2>&1
-  _after="$(git -C "$_wt" rev-parse HEAD 2>/dev/null)"
-  if [ "$_after" = "$_before" ]; then hyg_sync_note skip "$_wt" "$_br" merge-refused "$_before" "$_after"; return 0; fi
+  _merge_rc=0
+  git -C "$_wt" merge --ff-only --no-overwrite-ignore --no-autostash --quiet "$_tip" </dev/null >/dev/null 2>&1 || _merge_rc=$?
+  _after="$(git -C "$_wt" rev-parse --verify HEAD 2>/dev/null)"
+  if [ "$_merge_rc" != "0" ] || [ "$_after" != "$_tip" ]; then
+    hyg_sync_note skip "$_wt" "$_br" merge-refused "$_before" "$_after"; return 0
+  fi
   hyg_sync_note ff "$_wt" "$_br" "$_behind commit(s) from ${_up#refs/remotes/}" "$_before" "$_after"
   return 0
 }

@@ -941,7 +941,7 @@ own, so the backlog drains with less effort. `git-guard sync` (the same as
    with `GIT_TERMINAL_PROMPT=0`, `GCM_INTERACTIVE=never` and, unless you set
    one, `GIT_SSH_COMMAND='ssh -o BatchMode=yes -o ConnectTimeout=10'`. An
    inherited `GIT_DIR` and the other git local variables are dropped first.
-3. It fast-forwards each checkout (`git merge --ff-only <upstream>`) only when
+3. It fast-forwards each checkout to the commit it compared with HEAD. A concurrent fetch can update the remote-tracking ref, so sync passes the compared commit SHA to `git merge --ff-only`. It attempts the fast-forward only when
    every one of these holds, and otherwise logs one skip with the reason:
    - the path is not under `/opt/` and has no `_work` or `actions-runner`
      component (deployment slots and runner work dirs);
