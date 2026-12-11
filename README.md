@@ -52,6 +52,7 @@ can soften or disable any check with a per-repo `.qa-gate.conf`.
 | Layer | Default | Notes |
 | --- | --- | --- |
 | Secret scan (added lines) | **block** | generic high-entropy / known-token patterns |
+| Private values (added lines) | **block** when the per-host list exists | exact host IPs / MACs / host-key fingerprints from a local denylist ([Private values](#private-values)) |
 | Reserved-filename (NUL/CON/…) cleanup | **block** | filesystem hygiene, PII-safe |
 | ast-grep BLOCK trio (`avoid-static-mut`, `no-glob-reexport`, `unsafe-with-panic`) | **block** | narrow, high-signal |
 | `shellcheck` (staged `*.sh`) | **block** | fast, high-signal |
@@ -114,6 +115,49 @@ the list partial; a partial list prunes less, never more, so the hook keeps it
 and prints `WARN_SCOPE_PREPASS_INCOMPLETE`. Output is otherwise the same either
 way; only the cost differs (seconds rather than minutes on a large tree under
 Git Bash).
+
+### Private values
+
+Real home and fleet network values (host IPs, MAC addresses, SSH host-key
+fingerprints) must never be committed: code reads them from local config, and
+repositories carry example files with documentation values (RFC 5737
+`192.0.2.0/24`, `198.51.100.0/24`, `203.0.113.0/24`; RFC 7042 MACs
+`00:00:5E:00:53:00`–`FF`). These values have no structural shape a pattern
+could recognise, so `secret_scan.sh` also checks every added line against a
+per-host denylist that is never in a repository. It is the first of:
+
+1. `GIT_GUARD_PRIVATE_VALUES_FILE` (the test suite pins it to a missing file),
+2. `git config gitGuard.privateValuesFile` (`~` is expanded),
+3. `${XDG_CONFIG_HOME:-$HOME/.config}/git-guard/private-values`.
+
+A missing file skips the check silently. A file that exists but cannot be read
+blocks. The format is one `label<TAB>value` per line; `#` comments, blank lines
+and CRLF endings are allowed, and a line without a TAB is a bare value labelled
+`private-values line N`:
+
+```text
+# LOCAL ONLY: never commit, print or share this file.
+lab-gateway	192.0.2.10
+lab-router-mac	00:00:5E:00:53:01
+lab-hostkey	SHA256:dGVzdC1vbmx5LWZha2UtZmluZ2VycHJpbnQtMDAwMDA
+```
+
+Matching is fixed-string, case-insensitive and whole-token: where a value
+starts or ends with a letter, digit or `_`, the text must not continue with
+another one there, so `192.0.2.1` does not match inside `192.0.2.10`. A MAC
+listed as `aa:bb:cc:dd:ee:ff` or `aa-bb-cc-dd-ee-ff` matches both spellings;
+list any other spelling (for example a host-key fingerprint with and without
+its `SHA256:` prefix) as its own line. Entries must be concrete host values:
+a generic well-known address or prefix (`::`, `::1`, `0.0.0.0`, `127.0.0.1`,
+`255.255.255.255`, `fe80::`, `fc00::`, `fd00::`, with or without a `/len`) is
+skipped with a warning that names its line and label, because it would block
+any document that merely discusses it. A hit blocks the commit and prints the
+path, line and **label only**, never the value, because agent transcripts
+capture hook output. The `# pragma: allowlist secret` line pragma does not
+exempt a private value; `GIT_GUARD=0` skips it with the rest of the hook. The
+same check runs at pre-push over every commit the push publishes (the
+`--commits` scan), and the denylist values are read only by the matcher itself:
+never passed on a command line, in the environment, or through a temporary file.
 
 ### Backlog hygiene limits
 
@@ -286,7 +330,7 @@ git-guard/
 │   ├── post-checkout      backlog hygiene warning after `git worktree add` (never fails)
 │   └── common/            the engine
 │       ├── qa_gate.sh         language-gated, configurable QA gate
-│       ├── secret_scan.sh     added-lines secret scanner
+│       ├── secret_scan.sh     added-lines secret scanner + private-values denylist
 │       ├── identity.sh        per-agent signing identity + attestation (git-guard identity)
 │       ├── nul-cleanup.{sh,ps1}  reserved-filename hygiene
 │       ├── preserve.sh        preserve/* structural-only exemption (docs/QA_TOOLING.md §11)

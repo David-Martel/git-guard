@@ -87,6 +87,11 @@ esac
 # corrupted a source file. Running the tests must not change what the next commit
 # checks — so the cache goes in the per-suite temp root and dies with it.
 export GIT_GUARD_RULE_CACHE="$GG_T_TMPROOT/qa-rules"
+# Same principle for the per-host private-values list secret_scan.sh reads from
+# ~/.config/git-guard (or gitGuard.privateValuesFile): point every case at a
+# file that does not exist, so a fleet host's real list never decides a result.
+# tests/49-private-values.t.sh passes its own fixture lists explicitly.
+export GIT_GUARD_PRIVATE_VALUES_FILE="$GG_T_TMPROOT/no-private-values"
 # shellcheck disable=SC2064  # expand GG_T_TMPROOT now (trap fires after vars may change)
 trap "rm -rf \"$GG_T_TMPROOT\"" EXIT
 # INT and TERM must EXIT, which runs the EXIT trap above. They used to share the cleanup trap,
@@ -212,6 +217,7 @@ t_case_prepush_provider_git_env_fail_closed
 t_case_precommit_submodules
 t_case_posix_tool_path
 t_case_secret_scan_diff_parsing
+t_case_private_values
 t_case_heredoc_pipe_window
 t_case_workflow_fork_guard
 t_case_fleet_policy
