@@ -28,6 +28,18 @@ _pv_expect_warn() {
   else t_fail "warns: $1 (rc=$_pv_rc, warned=$_pv_w, value_absent=$_pv_clean)"; fi
 }
 
+# _pv_no_fragment VALUE -- true when no colon-separated group of VALUE that is
+# four or more characters long appears in $_pv_out (any case). Shorter
+# groups (db8, 0, 1) occur in ordinary text. Sets _pv_frag to the leaked group.
+_pv_no_fragment() {
+  _pv_lo="$(_pv_lower "$_pv_out")"
+  for _pv_g in $(printf '%s' "$1" | tr ':' ' '); do
+    [ "${#_pv_g}" -ge 4 ] || continue
+    case "$_pv_lo" in *"$(_pv_lower "$_pv_g")"*) _pv_frag="$_pv_g"; return 1 ;; esac
+  done
+  return 0
+}
+
 # _pv_expect_quiet NAME -- allowed with no WARN and no BLOCK line at all.
 _pv_expect_quiet() {
   if [ "$_pv_rc" = 0 ] && [ -z "$_pv_out" ]; then t_ok "quiet: $1"
@@ -110,6 +122,38 @@ t_case_private_values_shapes() {
   _pv_stage "$r" lan.conf "gateway 10.20.30.40"
   _pv_scan "$r" "$r.no-such-list"; _pv_expect_quiet "no list: no shape warnings"
   _pv_scan "$r" "$list"; _pv_expect_warn "control: same line warns with the list present" "private IPv4 address" 10.20.30.40
+
+  # --- IPv6 values never leak as fragments ----------------------------------
+  # 2026-12-11: a sibling scan script split `path:line:label` records on every
+  # colon and printed part of an IPv6 value where the label belonged. Here the
+  # list splits at the first TAB and reports print only path, line, label or
+  # kind, so no colon-separated group of a value may reach stdout or stderr.
+  # Values are RFC 3849 documentation addresses with distinctive groups.
+  v6list="$r.v6list"
+  {
+    printf 'lab-v6\t2001:db8:abcd:ef01::beef\n'
+    printf '2001:db8:abcd:ef02::cafe\n'
+    printf 'lab-ll\tfe80::\n'
+  } > "$v6list"
+  _pv_stage "$r" v6.conf "peer 2001:db8:abcd:ef01::beef"
+  _pv_scan "$r" "$v6list"; _pv_expect_block "IPv6 entry with a TAB label" lab-v6 2001:db8:abcd:ef01::beef
+  if _pv_no_fragment 2001:db8:abcd:ef01::beef; then t_ok "no fragment of a labelled IPv6 value in the output"
+  else t_fail "no fragment of a labelled IPv6 value in the output (found: $_pv_frag)"; fi
+  _pv_stage "$r" v6.conf "peer 2001:db8:abcd:ef02::cafe"
+  _pv_scan "$r" "$v6list"; _pv_expect_block "bare IPv6 entry (no TAB)" "private-values line 2" 2001:db8:abcd:ef02::cafe
+  if _pv_no_fragment 2001:db8:abcd:ef02::cafe; then t_ok "no fragment of a bare IPv6 value in the output"
+  else t_fail "no fragment of a bare IPv6 value in the output (found: $_pv_frag)"; fi
+  _pv_stage "$r" v6.conf "peer fd12:3456:789a:bcde::1"
+  _pv_scan "$r" "$v6list"; _pv_expect_warn "unlisted ULA in a run with IPv6 entries" "private (ULA) IPv6 address" fd12:3456:789a:bcde::1
+  if _pv_no_fragment fd12:3456:789a:bcde::1; then t_ok "no fragment of a shape-warned IPv6 value in the output"
+  else t_fail "no fragment of a shape-warned IPv6 value in the output (found: $_pv_frag)"; fi
+  # Positive control for the fragment check itself: it must fire on output
+  # that does carry a group.
+  _pv_saved="$_pv_out"; _pv_out="git-guard BLOCKED: private value in v6.conf:1 (ef01)."
+  if _pv_no_fragment 2001:db8:abcd:ef01::beef; then t_fail "control: the fragment check detects a leaked group"
+  else t_ok "control: the fragment check detects a leaked group"; fi
+  _pv_out="$_pv_saved"
+  rm -f "$v6list"
 
   gg_rmrepo "$r"
   return 0
