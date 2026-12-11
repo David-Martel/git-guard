@@ -506,6 +506,8 @@ hit_line=""
 hit_label=""
 cur_commit=""
 hit_commit=""
+# Added lines recorded for the private-values matcher; it checks it read them all.
+gg_pv_n=0
 
 # Read the unified diff line by line. We need POSIX-safe iteration that
 # preserves leading spaces, so use read -r with IFS unset.
@@ -539,7 +541,15 @@ while IFS= read -r diffline; do
       if [ -n "$cur_file" ]; then
         # Every added line goes to the private-values matcher, independent of
         # the trigger pre-filter below: a private value has no trigger word.
-        [ -z "$gg_pv_added" ] || printf '%s\t%s\t%s\t%s\n' "$cur_commit" "$cur_file" "$new_lineno" "$content" >&3
+        # A failed write (full or quota-limited temp filesystem) must block:
+        # the matcher would otherwise pass an incomplete spool.
+        if [ -n "$gg_pv_added" ]; then
+          printf '%s\t%s\t%s\t%s\n' "$cur_commit" "$cur_file" "$new_lineno" "$content" >&3 || {
+            printf '%s\n' "git-guard BLOCKED: the private-values check could not record added line ${cur_file}:${new_lineno} in its temporary file $gg_pv_added (is ${TMPDIR:-/tmp} full?), so the added lines cannot be checked. $gg_scan_kept" >&2
+            exit 1
+          }
+          gg_pv_n=$((gg_pv_n + 1))
+        fi
         # Cheap pure-shell pre-filter: only invoke the subprocess-heavy
         # scan_match on lines containing a trigger substring. On large commits
         # this avoids many grep spawns PER added line -- the Git-Bash hot-path
@@ -605,9 +615,10 @@ fi
 # which would interpret backslashes in a Windows path), lowercases both sides,
 # and tries EVERY occurrence of a value in a line, so `192.0.2.100 192.0.2.10`
 # still finds the second. Output: `commit<TAB>file<TAB>line<TAB>label` per hit
-# line, never the value. Exit 2 when the list cannot be read.
+# line, never the value. Exit 2 when the list cannot be read, 3 when it read
+# fewer recorded lines than the walk wrote (a truncated spool).
 gg_pv_match() {
-  GG_PV_FILE="$gg_pv_file" awk '
+  GG_PV_FILE="$gg_pv_file" GG_PV_LINES="$gg_pv_n" awk '
     function word(c) { return c ~ /^[A-Za-z0-9_]$/ }
     function trim(s) { sub(/^[ \t]+/, "", s); sub(/[ \t]+$/, "", s); return s }
     function add(v, l) { nv++; val[nv] = v; lab[nv] = l }
@@ -663,7 +674,7 @@ gg_pv_match() {
         add(v, l)
         if (mac(v)) { a = v; gsub(/-/, ":", a); add(a, l); a = v; gsub(/:/, "-", a); add(a, l) }
       }
-      if (rc < 0) exit 2
+      if (rc < 0) { bad = 2; exit 2 }
       close(f)
     }
     # Record: commit (empty for a staged scan) TAB file TAB line TAB content.
@@ -682,13 +693,21 @@ gg_pv_match() {
         break
       }
     }
-    END { if (hits > 20) printf "  ... and %d more line(s).\n", hits - 20 }
+    END {
+      if (bad) exit bad
+      if (hits > 20) printf "  ... and %d more line(s).\n", hits - 20
+      if (NR != ENVIRON["GG_PV_LINES"] + 0) exit 3
+    }
   ' "$gg_pv_added"
 }
 if [ -n "$gg_pv_added" ]; then
   if gg_pv_hits="$(gg_pv_match)"; then gg_pv_status=0; else gg_pv_status=$?; fi
   if [ "$gg_pv_status" != 0 ]; then
-    printf '%s\n' "git-guard BLOCKED: the private-values check failed (status $gg_pv_status) reading $gg_pv_file, so the added lines were not checked against it. $gg_scan_kept" >&2
+    case "$gg_pv_status" in
+      3) gg_pv_why="it read fewer added lines than were recorded in $gg_pv_added (truncated temporary file)" ;;
+      *) gg_pv_why="status $gg_pv_status reading $gg_pv_file" ;;
+    esac
+    printf '%s\n' "git-guard BLOCKED: the private-values check failed ($gg_pv_why), so the added lines were not checked against the list. $gg_scan_kept" >&2
     exit 1
   fi
   if [ -n "$gg_pv_hits" ]; then

@@ -215,6 +215,20 @@ t_case_private_values() {
   if [ "$_pv_rc" = 1 ] && [ "$_pv_why" = 1 ]; then t_ok "blocks: a list that exists but cannot be read"
   else t_fail "blocks: a list that exists but cannot be read (rc=$_pv_rc, reason=$_pv_why)"; fi
 
+  # A full or quota-limited temp filesystem must fail closed too (Codex
+  # review of #164): an unchecked write to the added-lines spool, or a spool
+  # the matcher reads short, would pass a listed value unchecked. No portable
+  # way fills a filesystem from a test, so these are structural: the spool
+  # write is guarded, and the matcher compares its line count with the walk's.
+  # Control: the same grep finds the unguarded write it replaced is absent.
+  _pv_src="$GG_ROOT/hooks/common/secret_scan.sh"
+  if grep -q '"\$content" >&3 || {' "$_pv_src" && ! grep -q '"\$content" >&3$' "$_pv_src"; then
+    t_ok "structural: every added-lines spool write is checked"
+  else t_fail "structural: every added-lines spool write is checked"; fi
+  if grep -q 'if (NR != ENVIRON\["GG_PV_LINES"\] + 0) exit 3' "$_pv_src" && grep -q 'GG_PV_LINES="\$gg_pv_n"' "$_pv_src"; then
+    t_ok "structural: the matcher rejects a spool shorter than the walk wrote"
+  else t_fail "structural: the matcher rejects a spool shorter than the walk wrote"; fi
+
   # --- pushed range: --commits mode ----------------------------------------
   _pv_stage "$r" pushed.txt "peer = $(_pv_upper "$_pv_mac")"
   c="$(_pv_commit "$r" "fixture: value in a commit being pushed")" || t_fail "fixture commit for --commits"
