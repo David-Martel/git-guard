@@ -1419,19 +1419,31 @@ to test the adapter. Then invoke the installed
 
 ```powershell
 $adapter = Join-Path $HOME '.local/share/git-guard/current/tools/windows/install-git-ssh-wrapper.ps1'
-& $adapter         # Read-only plan against the existing ~/bin wrapper pair
+& $adapter         # Read-only plan against the ~/bin wrapper pair (or its absence)
 & $adapter -Apply  # Apply only after reviewing that installed release
 ```
 
-This is an optional migration for existing wrapper consumers. It never writes
+This is an optional install or migration for wrapper consumers. It never writes
 Git configuration, enables an unset `core.sshCommand`, changes the global hook
 installer, registers a service, or starts an SSH connection. The source must be
 an already-materialized release carrying `VERSION` and a full commit marker;
 the marker identifies the release, and is not a cryptographic authenticity check.
 The operator still obtains that release through the normal reviewed/tagged path.
-The script refuses missing wrappers, links, an altered launcher, or JavaScript
-other than the exact known predecessor bytes or its own installed source bytes.
-There is no general replacement of custom or older unrelated wrappers.
+Every result carries `Status` (`Planned`, `Installed`, `Current`) and `Action`
+(`FirstInstall`, `Upgrade`, `None`).
+
+When neither wrapper file exists, the plan reports `FirstInstall` and `-Apply`
+creates the JavaScript and then the launcher with exclusive create-new opens, so a
+file another writer creates meanwhile is never overwritten; the new files inherit
+the directory's ACL, and a failed write removes only the files that run created.
+`BinDirectory` must already exist. Pointing `core.sshCommand` at the launcher stays
+a separate step for the operator. Before this, a host with no wrapper failed on the
+missing target and was copied by hand (dtm-work, 2026-12-11).
+
+The script refuses a single wrapper file (a partial install), links, an altered
+launcher, or JavaScript other than the exact known predecessor bytes or its own
+installed source bytes. There is no general replacement of custom or older
+unrelated wrappers.
 
 The [CMD launcher](../tools/windows/git-ssh-wrapper.cmd) is byte-identical to the
 observed legacy launcher (SHA256
@@ -1658,6 +1670,7 @@ Genuine outside-family review and current-head CI remain separate gates.
 | --- | --- | --- |
 | `interactive_hides_without_restricting_prompt_or_lifetime`, `ci_alone_retains_interactive_options`, `explicit_noninteractive_has_existing_fleet_bounds`, `real_child_roundtrips_arguments_and_exit_status`, `split_pack_command_preserves_git_encoded_fragment`, `combined_remote_shell_paths_are_literal`, `split_remote_shell_paths_are_literal`, `real_child_timeout_is_finite_and_reports_failure`, `spawn_error_and_signal_do_not_become_success` | Child launch/argument/exit and remote-shell contract; weakening admits visible children, split paths, shell execution, broken interactive convenience or unbounded headless children. | Root independent review: KEEP; actual replay `79ef3b`; group SHA256 `7E9ECE45F8158E6B796F25E918C194E98FAFCCF809A5DD2C9B50D3A1524A7646`. Historical `810cab` covered the prior seven-selector group only. |
 | `plan_only_retains_legacy_bytes`, `apply_promotes_validated_source_without_config_or_acl_change`, `idempotent_install_has_no_redundant_backup`, `unknown_launcher_is_preserved_and_refused`, `invalid_javascript_fails_before_target_writes`, `unknown_work_is_preserved_and_refused`, `invalid_release_marker_does_not_touch_targets`, `timeout_cleanup_terminates_real_owned_child`, `held_pipe_drain_is_bounded` | Opt-in migration and target preservation; weakening permits unknown-content replacement, configuration/ACL drift or unbounded validation cleanup. | Root independent review: KEEP; final replay `810cab`; group SHA256 `F2C84516919DC57C980A8CB05D7789AB6846C2530598F1DDF14C27FEA7A471FB`. |
+| `first_install_plan_writes_nothing`, `first_install_apply_creates_both_files_without_config_change`, `partial_install_is_refused_without_writes`, `missing_bin_directory_is_refused_without_creation` | First install on a host with no wrapper; weakening permits a plan that writes, a Git config change, completing a partial install over unknown local state, or creating directories. RED before the change: the plan step failed with "Cannot find path ... fresh-bin\git-ssh-wrapper.cmd". | Pending independent review on the introducing PR. |
 
 Group hashes cover the exact UTF-8 source from each group's `Protects` comment
 through the byte preceding the next group's comment (or EOF for the final group).

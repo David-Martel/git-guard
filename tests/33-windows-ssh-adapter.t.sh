@@ -411,9 +411,10 @@ NODE
   t_expect_rc 0 "$?" "SSH adapter named Node controls"
 }
 
-# Protects: opt-in, known-byte migration without changing config or foreign WIP.
-# Detects: unrequested writes, accepting unknown bytes/source, ACL loss, or repeat
-# install failure. Needs: native Windows, PowerShell7, Node. No SSH/network.
+# Protects: opt-in first install and known-byte migration without changing config
+# or foreign WIP. Detects: unrequested writes, accepting unknown bytes/source, ACL
+# loss, completing a partial install, or repeat install failure.
+# Needs: native Windows, PowerShell7, Node. No SSH/network.
 # Breadcrumb: tools/windows/install-git-ssh-wrapper.ps1; named fixture blocks below.
 t_case_windows_ssh_adapter_install() {
   t_begin "33 Windows SSH adapter installer"
@@ -500,6 +501,40 @@ Assert-Equal (Get-FileHash $gitConfig).Hash $configHash 'Git config unchanged'
 $again = & $script -SourceRoot $source -BinDirectory $bin -Apply
 Assert-Equal $again.Status 'Current' 'repeat install'
 Assert-Equal @(Get-ChildItem -LiteralPath $bin).Count 2 'no backup/extra files'
+# first_install_plan_writes_nothing
+# A host with no wrapper at all (dtm-work, 2026-12-11) previously failed on the
+# missing target and needed a hand copy; first install is now a planned action.
+$freshBin = Join-Path $root 'fresh-bin'
+[IO.Directory]::CreateDirectory($freshBin) | Out-Null
+$plan = & $script -SourceRoot $source -BinDirectory $freshBin
+Assert-Equal $plan.Status 'Planned' 'first install plan'
+Assert-Equal $plan.Action 'FirstInstall' 'first install plan action'
+Assert-Equal @(Get-ChildItem -LiteralPath $freshBin).Count 0 'first install plan must not write'
+# first_install_apply_creates_both_files_without_config_change
+$fresh = & $script -SourceRoot $source -BinDirectory $freshBin -Apply
+Assert-Equal $fresh.Status 'Installed' 'first install disposition'
+Assert-Equal $fresh.Action 'FirstInstall' 'first install action'
+Assert-Equal (Get-FileHash (Join-Path $freshBin 'git-ssh-wrapper.js')).Hash (Get-FileHash (Join-Path $adapter 'git-ssh-wrapper.js')).Hash 'first install JS'
+Assert-Equal (Get-FileHash (Join-Path $freshBin 'git-ssh-wrapper.cmd')).Hash (Get-FileHash (Join-Path $adapter 'git-ssh-wrapper.cmd')).Hash 'first install CMD'
+Assert-Equal (Get-FileHash $gitConfig).Hash $configHash 'first install Git config unchanged'
+$again = & $script -SourceRoot $source -BinDirectory $freshBin -Apply
+Assert-Equal $again.Status 'Current' 'first install repeat'
+Assert-Equal @(Get-ChildItem -LiteralPath $freshBin).Count 2 'first install no extra files'
+# partial_install_is_refused_without_writes
+# One file alone is unknown local state (an interrupted copy or foreign work), not a first install.
+$partialBin = Join-Path $root 'partial-bin'
+[IO.Directory]::CreateDirectory($partialBin) | Out-Null
+[IO.File]::WriteAllBytes((Join-Path $partialBin 'git-ssh-wrapper.cmd'), [IO.File]::ReadAllBytes((Join-Path $adapter 'git-ssh-wrapper.cmd')))
+$rejected = $false
+try { & $script -SourceRoot $source -BinDirectory $partialBin -Apply | Out-Null } catch { $rejected = $_.Exception.Message -match 'partial' }
+Assert-Equal $rejected $true 'partial install must fail'
+Assert-Equal @(Get-ChildItem -LiteralPath $partialBin).Count 1 'partial install must not write'
+# missing_bin_directory_is_refused_without_creation
+$absentBin = Join-Path $root 'absent-bin'
+$rejected = $false
+try { & $script -SourceRoot $source -BinDirectory $absentBin -Apply | Out-Null } catch { $rejected = $_.Exception.Message -match 'BinDirectory' }
+Assert-Equal $rejected $true 'missing BinDirectory must fail'
+Assert-Equal ([IO.Directory]::Exists($absentBin)) $false 'missing BinDirectory must not be created'
 # known_push_baseline_upgrades_without_config_or_acl_change
 # Exact predecessor bytes from 8a9fe8e0, not synthesized from the successor.
 $pushBaseline = Join-Path $env:GG_ROOT 'tests/fixtures/windows-ssh-wrapper-push-baseline.js'
