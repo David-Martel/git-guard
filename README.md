@@ -146,9 +146,15 @@ lab-hostkey	SHA256:dGVzdC1vbmx5LWZha2UtZmluZ2VycHJpbnQtMDAwMDA
 Matching is fixed-string, case-insensitive and whole-token: where a value
 starts or ends with a letter, digit or `_`, the text must not continue with
 another one there, so `192.0.2.1` does not match inside `192.0.2.10`. A MAC
-listed as `aa:bb:cc:dd:ee:ff` or `aa-bb-cc-dd-ee-ff` matches both spellings;
-list any other spelling (for example a host-key fingerprint with and without
-its `SHA256:` prefix) as its own line. Entries must be concrete host values:
+listed in any of `aa:bb:cc:dd:ee:ff`, `aa-bb-cc-dd-ee-ff`, `aabb.ccdd.eeff` or
+`aabbccddeeff` matches all four spellings, and its bare hex form also matches
+inside a longer token, such as a Linux interface name `enxaabbccddeeff`.
+Address-shaped brace groups in an added line are expanded before matching
+(`198.51.10{0,1}.0/24` is checked as `198.51.100.0/24` and `198.51.101.0/24`;
+numeric ranges `{99..101}` too; at most 8 groups and 256 expansions per line;
+JSON or code braces are left alone). List any other spelling (for example a
+host-key fingerprint with and without its `SHA256:` prefix) as its own line.
+Entries must be concrete host values:
 a generic well-known address or prefix (`::`, `::1`, `0.0.0.0`, `127.0.0.1`,
 `255.255.255.255`, `fe80::`, `fc00::`, `fd00::`, with or without a `/len`) is
 skipped with a warning that names its line and label, because it would block
@@ -159,6 +165,16 @@ exempt a private value; `GIT_GUARD=0` skips it with the rest of the hook. The
 same check runs at pre-push over every commit the push publishes (the
 `--commits` scan), and the denylist values are read only by the matcher itself:
 never passed on a command line, in the environment, or through a temporary file.
+
+Where a list exists, added lines that match no entry are also checked for
+private-network **shapes** and get a **warning** (never a block): RFC 1918 and
+CGNAT/tailnet (`100.64.0.0/10`) IPv4, ULA IPv6, link-local IPv6 with an
+interface ID, MAC addresses and `enx`/`wlx` MAC-named interfaces. The warning
+names `path:line` and the kind of value, never the value, and stops at 10
+lines plus a count. Documentation values (RFC 5737, RFC 3849,
+`00:00:5E:00:53:xx`) and the bare network addresses of those ranges do not
+warn. A warning means a real value may be missing from your list: move it to
+local config and add it to the list.
 
 ### Backlog hygiene limits
 

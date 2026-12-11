@@ -64,14 +64,18 @@
 #     labelled `private-values line N`). Matching is fixed-string,
 #     case-insensitive and whole-token: where a value starts or ends with a
 #     word character ([A-Za-z0-9_]) the diff text must not continue with
-#     another one, so 192.0.2.1 does not match inside 192.0.2.10. A MAC address
-#     listed as `aa:bb:...` or `aa-bb-...` matches both spellings. Generic
-#     well-known entries (::, ::1, 0.0.0.0, 127.0.0.1, broadcast, fe80::,
-#     fc00::, fd00::, with or without /len) are skipped with a warning.
-#     The pragma does NOT exempt a private value, and a hit reports file:line
-#     and the LABEL only -- never the value, because agent transcripts capture
-#     hook output. Values reach the matcher only by awk reading the file
-#     itself: never argv, the environment or a temp file.
+#     another one, so 192.0.2.1 does not match inside 192.0.2.10. A listed MAC
+#     matches as aa:bb:.., aa-bb-.., aabb.ccdd.eeff and bare hex, the bare
+#     form also inside a longer token (enx<mac>); address-shaped brace groups
+#     (a.b.15{2,3}.0/24, {1..5}) are expanded first. Generic well-known
+#     entries (::, ::1, 0.0.0.0, 127.0.0.1, broadcast, fe80::, fc00::,
+#     fd00::, with or without /len) are skipped with a warning. Lines that
+#     match nothing are checked for private-network SHAPES (RFC 1918, CGNAT,
+#     ULA, MACs, enx<mac>), which only WARN. The pragma does NOT exempt a
+#     private value, and a hit reports file:line and the LABEL only -- never
+#     the value, because agent transcripts capture hook output. Values reach
+#     the matcher only by awk reading the file itself: never argv, the
+#     environment or a temp file.
 #
 # Scans ADDED lines only (git diff --cached -U0, '^+'), so pre-existing benign
 # matches across the ~48 account repos never start blocking.
@@ -623,16 +627,84 @@ gg_pv_match() {
   GG_PV_FILE="$gg_pv_file" GG_PV_LINES="$gg_pv_n" awk '
     function word(c) { return c ~ /^[A-Za-z0-9_]$/ }
     function trim(s) { sub(/^[ \t]+/, "", s); sub(/[ \t]+$/, "", s); return s }
-    function add(v, l) { nv++; val[nv] = v; lab[nv] = l }
-    # Six hex pairs joined by ":" or "-" (no interval expressions: mawk).
-    function mac(v,   i, c) {
-      if (length(v) != 17) return 0
+    # anyw = 1: match as a plain substring, with no token boundary.
+    function add(v, l, anyw) { nv++; val[nv] = v; lab[nv] = l; any[nv] = anyw }
+    function hexrun(v,   i) {
+      for (i = 1; i <= length(v); i++) if (substr(v, i, 1) !~ /^[0-9a-f]$/) return 0
+      return 1
+    }
+    # The 12 bare hex digits of a MAC written as aa:bb:cc:dd:ee:ff,
+    # aa-bb-cc-dd-ee-ff, aabb.ccdd.eeff or aabbccddeeff; "" for anything
+    # else. (No interval expressions: mawk.)
+    function machex(v,   i, c, h) {
+      if (length(v) == 12) return hexrun(v) ? v : ""
+      if (length(v) == 14) {
+        if (substr(v, 5, 1) != "." || substr(v, 10, 1) != ".") return ""
+        h = substr(v, 1, 4) substr(v, 6, 4) substr(v, 11, 4)
+        return hexrun(h) ? h : ""
+      }
+      if (length(v) != 17) return ""
+      h = ""
       for (i = 1; i <= 17; i++) {
         c = substr(v, i, 1)
-        if (i % 3 == 0) { if (c != ":" && c != "-") return 0 }
-        else if (c !~ /^[0-9a-f]$/) return 0
+        if (i % 3 == 0) { if (c != ":" && c != "-") return ""; if (c != substr(v, 3, 1)) return "" }
+        else if (c !~ /^[0-9a-f]$/) return ""
+        else h = h c
       }
-      return 1
+      return h
+    }
+    # Every spelling of one MAC. The bare form also matches inside a longer
+    # token, because Linux names a USB NIC enx<12 hex digits> (2026-12-10:
+    # a listed MAC leaked that way past whole-word matching).
+    function addmac(h, l,   p, q, i) {
+      p = substr(h, 1, 2); q = p
+      for (i = 3; i <= 11; i += 2) { p = p ":" substr(h, i, 2); q = q "-" substr(h, i, 2) }
+      add(p, l, 0); add(q, l, 0)
+      add(substr(h, 1, 4) "." substr(h, 5, 4) "." substr(h, 9, 4), l, 0)
+      add(h, l, 1)
+    }
+    # Address-shaped brace groups expand before matching, so
+    # 198.51.10{0,1}.0/24 is checked as 198.51.100.0/24 and 198.51.101.0/24
+    # (a listed subnet leaked in that form, 2026-12-10). Only a group whose
+    # alternatives are hex digits, dots, colons or slashes, or a numeric
+    # range {a..b}, is expanded; JSON or code braces are left alone. At most
+    # 8 groups and 256 expansions per line.
+    function addrgroup(s,   off, t, n2, j, ok, parts) {
+      off = 0
+      while (match(substr(s, off + 1), /\{[^{}]*\}/)) {
+        t = substr(s, off + RSTART + 1, RLENGTH - 2)
+        ok = 0
+        if (t ~ /^[0-9]+\.\.[0-9]+$/) ok = 1
+        else if (index(t, ",")) {
+          n2 = split(t, parts, ","); ok = 1
+          for (j = 1; j <= n2; j++) if (parts[j] !~ /^[0-9a-f.:\/]*$/) ok = 0
+        }
+        if (ok) { G0 = off + RSTART; GL = RLENGTH; GB = t; return 1 }
+        off = off + RSTART
+      }
+      return 0
+    }
+    function expand(s,   iter, i, k, nq, cur, pre, post, alts, na, lo, hi, changed) {
+      split("", ex); split("", qq); nex = 1; ex[1] = s
+      for (iter = 0; iter < 8; iter++) {
+        changed = 0; nq = 0
+        for (i = 1; i <= nex; i++) {
+          cur = ex[i]
+          if (!addrgroup(cur)) { if (nq < 256) qq[++nq] = cur; continue }
+          changed = 1
+          pre = substr(cur, 1, G0 - 1); post = substr(cur, G0 + GL)
+          if (GB ~ /\.\./) {
+            lo = substr(GB, 1, index(GB, "..") - 1) + 0; hi = substr(GB, index(GB, "..") + 2) + 0
+            if (lo > hi) { k = lo; lo = hi; hi = k }
+            for (k = lo; k <= hi && nq < 256; k++) qq[++nq] = pre k post
+          } else {
+            na = split(GB, alts, ",")
+            for (k = 1; k <= na && nq < 256; k++) qq[++nq] = pre alts[k] post
+          }
+        }
+        split("", ex); for (i = 1; i <= nq; i++) ex[i] = qq[i]; nex = nq; split("", qq)
+        if (!changed) break
+      }
     }
     # Well-known shared addresses and prefixes (unspecified, loopback,
     # broadcast, IPv6 link-local and ULA), optionally with a /len. They name
@@ -646,7 +718,76 @@ gg_pv_match() {
         b == "fc00" || b == "fc00:" || b == "fc00::" || \
         b == "fd00" || b == "fd00:" || b == "fd00::"
     }
-    function hit(s, v,   L, off, p, b, e) {
+    # --- shape pass (WARN only) ---------------------------------------------
+    # A real value the list does not (yet) hold has no exact match, so added
+    # lines are also checked for private-network SHAPES: RFC 1918 and CGNAT
+    # (tailnet) IPv4, ULA and link-local-with-interface-ID IPv6, MACs and
+    # enx/wlx<mac> interface names. Documentation values (RFC 5737, RFC 3849,
+    # 00:00:5E:00:53:xx) and the bare network addresses of those ranges do
+    # not warn. A shape only warns: plenty of code legitimately holds
+    # 10.0.0.1. shape() returns the kind, never the value.
+    function octet(o) { return o ~ /^[0-9]+$/ && o + 0 <= 255 }
+    function v4kind(s,   off, m, pre, post, o, a, b) {
+      off = 0
+      while (match(substr(s, off + 1), /[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+/)) {
+        m = substr(s, off + RSTART, RLENGTH)
+        pre = off + RSTART > 1 ? substr(s, off + RSTART - 1, 1) : ""
+        post = substr(s, off + RSTART + RLENGTH, 2)
+        off = off + RSTART + RLENGTH - 1
+        if (pre ~ /[0-9.]/ || post ~ /^[0-9]/ || post ~ /^\.[0-9]/) continue
+        split(m, o, ".")
+        if (!(octet(o[1]) && octet(o[2]) && octet(o[3]) && octet(o[4]))) continue
+        if (m == "10.0.0.0" || m == "172.16.0.0" || m == "192.168.0.0" || m == "100.64.0.0") continue
+        a = o[1] + 0; b = o[2] + 0
+        if (a == 10 || (a == 172 && b >= 16 && b <= 31) || (a == 192 && b == 168)) return "private IPv4 address"
+        if (a == 100 && b >= 64 && b <= 127) return "CGNAT/tailnet IPv4 address"
+      }
+      return ""
+    }
+    function v6kind(s,   off, m, pre) {
+      off = 0
+      while (match(substr(s, off + 1), /f[c-f][0-9a-f][0-9a-f]:[0-9a-f:]*[0-9a-f]/)) {
+        m = substr(s, off + RSTART, RLENGTH)
+        pre = off + RSTART > 1 ? substr(s, off + RSTART - 1, 1) : ""
+        off = off + RSTART
+        if (pre ~ /[0-9a-z:]/) continue
+        if (m ~ /^f[cd][0-9a-f][0-9a-f]:[0-9a-f]+:/) return "private (ULA) IPv6 address"
+        if (m ~ /^fe[89ab][0-9a-f]::[0-9a-f]+:[0-9a-f]+/) return "IPv6 link-local address with an interface ID"
+      }
+      return ""
+    }
+    function docmac(h) { return substr(h, 1, 10) == "00005e0053" || h == "ffffffffffff" || h == "000000000000" }
+    function mackind(s,   off, m, pre, post, h) {
+      off = 0
+      while (match(substr(s, off + 1), /[0-9a-f][0-9a-f][:-][0-9a-f][0-9a-f][:-][0-9a-f][0-9a-f][:-][0-9a-f][0-9a-f][:-][0-9a-f][0-9a-f][:-][0-9a-f][0-9a-f]/)) {
+        m = substr(s, off + RSTART, RLENGTH)
+        pre = off + RSTART > 1 ? substr(s, off + RSTART - 1, 1) : ""
+        post = substr(s, off + RSTART + RLENGTH, 1)
+        off = off + RSTART
+        if (pre ~ /[0-9a-z:-]/ || post ~ /[0-9a-z:-]/) continue
+        h = machex(m)
+        if (h != "" && !docmac(h)) return "MAC address"
+      }
+      off = 0
+      while (match(substr(s, off + 1), /(enx|wlx)[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]/)) {
+        m = substr(s, off + RSTART + 3, 12)
+        post = substr(s, off + RSTART + RLENGTH, 1)
+        off = off + RSTART
+        if (post ~ /[0-9a-f]/ || docmac(m)) continue
+        return "MAC-named interface (enx/wlx)"
+      }
+      return ""
+    }
+    # index() pre-checks skip the regex walks on lines that cannot match.
+    function shape(s,   k) {
+      k = ""
+      if (index(s, ".") && (index(s, "10.") || index(s, "172.") || index(s, "192.168.") || index(s, "100."))) k = v4kind(s)
+      if (k == "" && index(s, ":") && (index(s, "fc") || index(s, "fd") || index(s, "fe"))) k = v6kind(s)
+      if (k == "" && (index(s, ":") || index(s, "-") || index(s, "enx") || index(s, "wlx"))) k = mackind(s)
+      return k
+    }
+    function hit(s, v, anyw,   L, off, p, b, e) {
+      if (anyw) return index(s, v) > 0
       L = length(v); off = 0
       while ((p = index(substr(s, off + 1), v)) > 0) {
         b = off + p; e = b + L - 1
@@ -673,8 +814,8 @@ gg_pv_match() {
           printf "git-guard WARN: private-values line %d (%s) is a generic well-known address or prefix, not a host value; ignored. List concrete host values only.\n", n, l > "/dev/stderr"
           continue
         }
-        add(v, l)
-        if (mac(v)) { a = v; gsub(/-/, ":", a); add(a, l); a = v; gsub(/:/, "-", a); add(a, l) }
+        h = machex(v)
+        if (h != "") addmac(h, l); else add(v, l, 0)
       }
       if (rc < 0) { bad = 2; exit 2 }
       close(f)
@@ -686,18 +827,28 @@ gg_pv_match() {
       t = index(rec, "\t"); c = substr(rec, 1, t - 1); rec = substr(rec, t + 1)
       t = index(rec, "\t"); fn = substr(rec, 1, t - 1); rec = substr(rec, t + 1)
       t = index(rec, "\t"); ln = substr(rec, 1, t - 1); s = tolower(substr(rec, t + 1))
-      for (i = 1; i <= nv; i++) {
-        if (!hit(s, val[i])) continue
-        hits++
-        if (hits <= 20)
-          printf "git-guard BLOCKED: private value in %s:%s (%s)%s\n", fn, ln, lab[i], \
-            (c == "" ? "." : " in commit " c ", which is being pushed.")
-        break
+      where = (c == "" ? "." : " in commit " c ", which is being pushed.")
+      if (index(s, "{")) expand(s); else { nex = 1; ex[1] = s }
+      found = 0
+      for (x = 1; x <= nex && !found; x++)
+        for (i = 1; i <= nv; i++) {
+          if (!hit(ex[x], val[i], any[i])) continue
+          hits++; found = 1
+          if (hits <= 20)
+            printf "git-guard BLOCKED: private value in %s:%s (%s)%s\n", fn, ln, lab[i], where
+          break
+        }
+      if (!found && (k = shape(s)) != "") {
+        warns++
+        if (warns <= 10)
+          printf "git-guard WARN: %s:%s has a %s that is not in the private-values list%s If it is a real host value, move it to local config and add it to the list.\n", \
+            fn, ln, k, (c == "" ? "." : " (commit " c ").") > "/dev/stderr"
       }
     }
     END {
       if (bad) exit bad
       if (hits > 20) printf "  ... and %d more line(s).\n", hits - 20
+      if (warns > 10) printf "git-guard WARN: ... and %d more line(s) with private-network-shaped values.\n", warns - 10 > "/dev/stderr"
       if (NR != ENVIRON["GG_PV_LINES"] + 0) exit 3
     }
   ' "$gg_pv_added"
