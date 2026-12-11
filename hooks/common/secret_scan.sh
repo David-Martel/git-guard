@@ -481,9 +481,11 @@ if [ -z "$gg_pv_file" ]; then
   elif [ -n "${HOME:-}" ]; then gg_pv_file="$HOME/.config/git-guard/private-values"
   fi
 fi
-if [ -n "$gg_pv_file" ] && [ -e "$gg_pv_file" ]; then
+# A symlink counts as present even when its target is missing (-e follows the
+# link): a dangling link must block as unreadable, not skip the check.
+if [ -n "$gg_pv_file" ] && { [ -e "$gg_pv_file" ] || [ -L "$gg_pv_file" ]; }; then
   if [ ! -f "$gg_pv_file" ] || [ ! -r "$gg_pv_file" ]; then
-    printf '%s\n' "git-guard BLOCKED: the private-values file $gg_pv_file exists but cannot be read, so the added lines cannot be checked against it. Fix its permissions or move it aside. $gg_scan_kept" >&2
+    printf '%s\n' "git-guard BLOCKED: the private-values file $gg_pv_file exists but cannot be read (a directory, a dangling symlink or no read permission), so the added lines cannot be checked against it. Fix it or move it aside. $gg_scan_kept" >&2
     exit 1
   fi
   # Holds ADDED diff lines (repository content, never denylist values), as

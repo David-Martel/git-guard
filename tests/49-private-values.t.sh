@@ -215,6 +215,26 @@ t_case_private_values() {
   if [ "$_pv_rc" = 1 ] && [ "$_pv_why" = 1 ]; then t_ok "blocks: a list that exists but cannot be read"
   else t_fail "blocks: a list that exists but cannot be read (rc=$_pv_rc, reason=$_pv_why)"; fi
 
+  # A dangling symlink at the list path must block too (Gemini review of
+  # #164): `test -e` follows the link and reports it missing, which would
+  # skip the check. Control: the same link with its target present blocks on
+  # the value. Skipped where ln -s does not make a symlink (Windows without
+  # native symlinks makes a copy or fails on a missing target).
+  ln -s "$r.no-such-target" "$r.dangling-list" 2>/dev/null || true
+  if [ -L "$r.dangling-list" ]; then
+    _pv_scan "$r" "$r.dangling-list"
+    case "$_pv_out" in *"cannot be read"*) _pv_why=1 ;; *) _pv_why=0 ;; esac
+    if [ "$_pv_rc" = 1 ] && [ "$_pv_why" = 1 ]; then t_ok "blocks: a dangling symlink at the list path"
+    else t_fail "blocks: a dangling symlink at the list path (rc=$_pv_rc, reason=$_pv_why)"; fi
+    _pv_list "$r.no-such-target"
+    _pv_stage "$r" gw.conf "gateway = $_pv_ip"
+    _pv_scan "$r" "$r.dangling-list"; _pv_expect_block "control: the same symlink with its target present" lab-gateway "$_pv_ip"
+    rm -f "$r.dangling-list" "$r.no-such-target"
+  else
+    rm -rf "$r.dangling-list"
+    t_skip "dangling symlink list: ln -s does not create symlinks here"
+  fi
+
   # A full or quota-limited temp filesystem must fail closed too (Codex
   # review of #164): an unchecked write to the added-lines spool, or a spool
   # the matcher reads short, would pass a listed value unchecked. No portable

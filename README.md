@@ -130,8 +130,9 @@ per-host denylist that is never in a repository. It is the first of:
 2. `git config gitGuard.privateValuesFile` (`~` is expanded),
 3. `${XDG_CONFIG_HOME:-$HOME/.config}/git-guard/private-values`.
 
-A missing file skips the check silently. A file that exists but cannot be read
-blocks. The format is one `label<TAB>value` per line; `#` comments, blank lines
+A missing file skips the check silently. A path that exists but cannot be read as
+a file (a directory, a dangling symlink, no read permission) blocks. The format
+is one `label<TAB>value` per line; `#` comments, blank lines
 and CRLF endings are allowed, and a line without a TAB is a bare value labelled
 `private-values line N`:
 
