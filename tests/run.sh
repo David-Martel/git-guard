@@ -207,6 +207,7 @@ t_case_gate_controls
 t_case_qa_gate_process_count
 t_case_hygiene
 t_case_hygiene_partial_remove
+t_case_hygiene_awk_paths
 t_case_sync
 t_case_sync_remove
 t_case_windows_ssh_adapter
