@@ -140,7 +140,8 @@ qa_cfg_malformed() {
 
 # ----------------------------------------------------------------------------
 # The FULL, canonical config-key schema. Keep in sync with docs/QA_TOOLING.md
-# §5 AND every `qa_cfg <key>` call site in this file (grep: qa_cfg [A-Za-z0-9_.]*).
+# §5 AND every `qa_cfg <key>` / `qa_cfg_v <key>` call site in this file
+# (grep: qa_cfg_\?v\? [A-Za-z0-9_.]*).
 # `powershell.astgrep` is the one entry never read via qa_cfg — it is
 # deliberately INERT (ast-grep has no PowerShell grammar; see qa-gate.conf's
 # note) but stays a RECOGNIZED key so an existing repo conf that sets it does
@@ -148,7 +149,7 @@ qa_cfg_malformed() {
 # form a human writes in a .qa-gate.conf), checked before the dots->underscores
 # transform.
 # ----------------------------------------------------------------------------
-QA_KNOWN_KEYS="qa.enabled nul_cleanup astgrep astgrep_panics astgrep_autofix rust.fmt rust.clippy python.ruff_check python.ruff_format python.mypy python.basedpyright shell.shellcheck csharp.format powershell.astgrep powershell.psscriptanalyzer validate.json validate.yaml largefile largefile_kb rules_dir preserve_exemption"
+QA_KNOWN_KEYS="qa.enabled nul_cleanup astgrep astgrep_panics astgrep_autofix rust.fmt rust.clippy python.ruff_check python.ruff_format python.mypy python.basedpyright shell.shellcheck csharp.format cpp.clang_format powershell.astgrep powershell.psscriptanalyzer validate.json validate.yaml largefile largefile_kb rules_dir preserve_exemption policy.python_min_version policy.retired_vigil_ref"
 # Quality-mandate keys (hooks/common/mandate_scan.py RULES; docs/QA_TOOLING.md
 # "Quality mandate"). Read by mandate_scan.sh through `--get-prefix mandate.`,
 # never via qa_cfg here. Rule ids are underscore-only: the loader evals
@@ -255,13 +256,21 @@ qa_load_cfg_file "$QA_GLOBAL_CONF"
 qa_load_cfg_file "${QA_GLOBAL_CONF}.local"
 [ -n "$QA_REPO_CONF" ] && qa_load_cfg_file "$QA_REPO_CONF"
 
+# qa_cfg_v KEY DEFAULT — set QA_V to the resolved value in THIS shell. Use as
+# `qa_cfg_v key default; mode="$QA_V"`. `mode="$(qa_cfg ...)"` forks a subshell
+# per lookup, about 20-50 ms each under Git Bash and far more on a loaded host;
+# this does not. Pure builtin expansion — zero spawns.
+qa_cfg_v() {
+  _qcv_k="$1"; _qcv_nk=""
+  while case "$_qcv_k" in *.*) true ;; *) false ;; esac; do _qcv_nk="${_qcv_nk}${_qcv_k%%.*}_"; _qcv_k="${_qcv_k#*.}"; done
+  eval "QA_V=\"\${qacfg_${_qcv_nk}${_qcv_k}:-}\""
+  [ -n "$QA_V" ] || QA_V="$2"
+}
 qa_cfg() {
-  # $1 = dotted key, $2 = default. Pure builtin expansion — zero spawns.
-  k="$1"; nk=""
-  while case "$k" in *.*) true ;; *) false ;; esac; do nk="${nk}${k%%.*}_"; k="${k#*.}"; done
-  k="${nk}${k}"
-  eval "v=\"\${qacfg_${k}:-}\""
-  [ -n "$v" ] && printf '%s' "$v" || printf '%s' "$2"
+  # $1 = dotted key, $2 = default. Prints the value (for --get and callers that
+  # need a string); in-process callers use qa_cfg_v and skip the subshell.
+  qa_cfg_v "$1" "$2"
+  printf '%s' "$QA_V"
 }
 
 # Config query for sibling hooks (hooks/common/preserve.sh reads
@@ -279,9 +288,13 @@ fi
 # keys this way, per snapshot (see QA_REPO_CONF above). Malformed config exits 1.
 if [ "${1:-}" = "--get-prefix" ]; then
   [ "$QA_CFG_MALFORMED" = "0" ] && [ -n "${2:-}" ] || exit 1
+  # One lookup per key without a subshell: mandate_scan.py asks for 22 keys
+  # on every commit that stages Python, which cost 1-2 s of forks on Windows.
   for qa_prefix_key in $QA_KNOWN_KEYS; do
     case "$qa_prefix_key" in
-      "$2"*) printf '%s=%s\n' "$qa_prefix_key" "$(qa_cfg "$qa_prefix_key" "")" ;;
+      "$2"*)
+        qa_cfg_v "$qa_prefix_key" ""
+        printf '%s=%s\n' "$qa_prefix_key" "$QA_V" ;;
     esac
   done
   exit 0
@@ -310,7 +323,7 @@ fi
 if [ -n "${GIT_GUARD_RULES_DIR:-}" ]; then
   QA_RULES_DIR="$GIT_GUARD_RULES_DIR"
 else
-  QA_RULES_DIR="$(qa_cfg rules_dir "$QA_RULES_BUNDLED")"
+  qa_cfg_v rules_dir "$QA_RULES_BUNDLED"; QA_RULES_DIR="$QA_V"
 fi
 qa_dbg "rules dir resolved to: $QA_RULES_DIR"
 
@@ -324,8 +337,17 @@ qa_dbg "rules dir resolved to: $QA_RULES_DIR"
 # aside in QA_STAGED_NL and qa_check_staged_names refuses or reports it (same-class sweep of
 # the git-guard #121 review).
 QA_STAGED_RAW="$(git -c core.quotePath=false diff --cached --name-only -z --diff-filter=ACMRT 2>/dev/null | tr '\000\012' '\012\002')"
-QA_STAGED="$(printf '%s\n' "$QA_STAGED_RAW" | LC_ALL=C grep -v "$(printf '\002')" || true)"
-QA_STAGED_NL="$(printf '%s\n' "$QA_STAGED_RAW" | LC_ALL=C grep "$(printf '\002')" || true)"
+# Split only when a name actually carried a newline (\002): otherwise the two
+# filters below return QA_STAGED_RAW and nothing, for four forks per commit.
+QA_STX="$(printf '\002')"
+case "$QA_STAGED_RAW" in
+  *"$QA_STX"*)
+    QA_STAGED="$(printf '%s\n' "$QA_STAGED_RAW" | LC_ALL=C grep -v "$QA_STX" || true)"
+    QA_STAGED_NL="$(printf '%s\n' "$QA_STAGED_RAW" | LC_ALL=C grep "$QA_STX" || true)" ;;
+  *)
+    QA_STAGED="$QA_STAGED_RAW"
+    QA_STAGED_NL="" ;;
+esac
 qa_staged_all() { printf '%s' "$QA_STAGED"; }
 # Every gate gets its files as "$@" split on newlines only, with globbing off: the default
 # IFS also split on spaces and tabs, so `src/my bad.rs` reached ast-grep as two missing
@@ -347,9 +369,55 @@ qa_check_staged_names() {
   done
   qa_ifs_restore
 }
+# qa_ere_suffixes ERE — when ERE is a plain extension test, `\.ext$`,
+# `\.(ext|ext...)$` or either with `"?` before the `$` (extensions of letters
+# and digits only), set QA_ERE_SUFFIXES to the literal suffixes it matches, one
+# per line (".ext", plus `.ext"` for the `"?` form), and return 0. Any other
+# ERE (including bare top-level alternation outside parentheses) returns 1 and
+# is left to grep.
+qa_ere_suffixes() {
+  _qes="$1"
+  case "$_qes" in '\.'*'$') : ;; *) return 1 ;; esac
+  _qes="${_qes#'\.'}"; _qes="${_qes%'$'}"
+  _qes_quote=0
+  case "$_qes" in *'"?') _qes_quote=1; _qes="${_qes%'"?'}" ;; esac
+  _qes_grouped=0
+  case "$_qes" in
+    '('*')') _qes_grouped=1; _qes="${_qes#'('}"; _qes="${_qes%')'}" ;;
+    *'|'*) return 1 ;;
+  esac
+  _qes_list=""
+  while :; do
+    _qes_ext="${_qes%%|*}"
+    case "$_qes_ext" in ''|*[!A-Za-z0-9]*) return 1 ;; esac
+    _qes_list="$_qes_list.$_qes_ext
+"
+    [ "$_qes_quote" = 0 ] || _qes_list="$_qes_list.$_qes_ext\"
+"
+    case "$_qes" in
+      *'|'*) [ "$_qes_grouped" = 1 ] || return 1; _qes="${_qes#*|}" ;;
+      *) break ;;
+    esac
+  done
+  QA_ERE_SUFFIXES="$_qes_list"
+}
 qa_staged_match() {
   # $1 = ERE. Prints matching staged files from the cached list.
   [ -n "$QA_STAGED" ] || return 0
+  # Every gate asks with an extension ERE, nine times per commit. Matching those
+  # in the shell saves a printf|grep pipeline (two forks) per call; the result
+  # is the same lines grep -E prints, in the same order.
+  if qa_ere_suffixes "$1"; then
+    _qsm_ifs="$IFS"; IFS='
+'; set -f
+    for _qsm_file in $QA_STAGED; do
+      for _qsm_suffix in $QA_ERE_SUFFIXES; do
+        case "$_qsm_file" in *"$_qsm_suffix") printf '%s\n' "$_qsm_file"; break ;; esac
+      done
+    done
+    set +f; IFS="$_qsm_ifs"
+    return 0
+  fi
   printf '%s\n' "$QA_STAGED" | grep -E "$1" 2>/dev/null || true
 }
 # Files that are staged but ALSO have unstaged edits (re-stage hazard).
@@ -388,7 +456,7 @@ qa_restage_safe() {
     qa_warn "auto-fixed '$f' but it was partially staged — re-stage manually (NOT auto-added to avoid swallowing unstaged edits)."
     return 0
   fi
-  git add -- "$f" 2>/dev/null && qa_info "re-staged auto-fixed file: $f"
+  git --literal-pathspecs add -- "$f" 2>/dev/null && qa_info "re-staged auto-fixed file: $f"
 }
 
 have() { command -v "$1" >/dev/null 2>&1; }
@@ -416,9 +484,15 @@ have() { command -v "$1" >/dev/null 2>&1; }
 # `pydantic.mypy` plugin, and every Python commit was blocked with a bare
 # "mypy type errors." qa_py_tool_from_env tells a project-env tool from a PATH
 # fallback, so a fallback that fails can say so (see qa_check_python).
+QA_MAIN_ROOT=""
+QA_MAIN_ROOT_SET=0
 qa_main_checkout_root() {
   # The main checkout owns the common dir `<main>/.git`; a linked worktree's
   # REPO_ROOT differs from it. Empty when not in a linked worktree.
+  if [ "$QA_MAIN_ROOT_SET" = 1 ]; then
+    [ -n "$QA_MAIN_ROOT" ] && printf '%s\n' "$QA_MAIN_ROOT"
+    return 0
+  fi
   _qmc_common="$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null || true)"
   case "$_qmc_common" in
     */.git) _qmc_main="${_qmc_common%/.git}" ;;
@@ -426,6 +500,14 @@ qa_main_checkout_root() {
   esac
   [ -n "$REPO_ROOT" ] && [ "$_qmc_main" != "$REPO_ROOT" ] && printf '%s\n' "$_qmc_main"
   return 0
+}
+# Resolve the main checkout once, in THIS shell. qa_py_tool runs inside `$( )`
+# for each tool, so a cache it filled itself would be lost; the callers fill it
+# here first and each lookup reuses the answer instead of running git again.
+qa_main_checkout_root_init() {
+  [ "$QA_MAIN_ROOT_SET" = 1 ] && return 0
+  QA_MAIN_ROOT="$(qa_main_checkout_root)"
+  QA_MAIN_ROOT_SET=1
 }
 
 qa_py_tool() {
@@ -478,19 +560,25 @@ fi
 # indistinguishable from "the query never ran", and the cache is then treated as
 # fresh FOREVER — silently enforcing stale rules. Probe once, here, so the
 # staleness check can fail SAFE (rebuild) instead of fail FRESH (skip).
-QA_FIND_OK=0
-_qa_ft="$(mktemp -d 2>/dev/null)" || _qa_ft=""
-if [ -n "$_qa_ft" ]; then
-  : > "$_qa_ft/stamp"
-  : > "$_qa_ft/probe.yml"
-  # Make probe.yml strictly newer than stamp regardless of filesystem timestamp
-  # granularity (FAT/ReFS can share an mtime for files created in the same tick).
-  touch -t 202001010000 "$_qa_ft/stamp" 2>/dev/null
-  if [ "$("$QA_FIND" "$_qa_ft" -name '*.yml' -newer "$_qa_ft/stamp" -print 2>/dev/null | wc -l)" -eq 1 ]; then
-    QA_FIND_OK=1
+# The probe costs five processes, so it runs on first use (qa_refresh_rule_cache,
+# in this shell), not on every commit: a docs-only commit never needs it.
+QA_FIND_OK=""
+qa_find_probe() {
+  [ -z "$QA_FIND_OK" ] || return 0
+  QA_FIND_OK=0
+  _qa_ft="$(mktemp -d 2>/dev/null)" || _qa_ft=""
+  if [ -n "$_qa_ft" ]; then
+    : > "$_qa_ft/stamp"
+    : > "$_qa_ft/probe.yml"
+    # Make probe.yml strictly newer than stamp regardless of filesystem timestamp
+    # granularity (FAT/ReFS can share an mtime for files created in the same tick).
+    touch -t 202001010000 "$_qa_ft/stamp" 2>/dev/null
+    if [ "$("$QA_FIND" "$_qa_ft" -name '*.yml' -newer "$_qa_ft/stamp" -print 2>/dev/null | wc -l)" -eq 1 ]; then
+      QA_FIND_OK=1
+    fi
+    rm -rf "$_qa_ft"
   fi
-  rm -rf "$_qa_ft"
-fi
+}
 
 # Resolve a Python interpreter ONCE, by the rule in qa_python.sh (prefer
 # `python`, fall back to `python3`; empty when neither is present). The rule
@@ -639,6 +727,7 @@ qa_refresh_rule_cache() {
   # the cache as stale and rebuild — an unnecessary rebuild costs ~30s once,
   # whereas wrongly certifying freshness enforces stale rules indefinitely with
   # no symptom. Same fail-open class as the `grep -e` PEM hole (git-guard#10).
+  qa_find_probe
   if [ "$QA_FIND_OK" = "1" ]; then
     newest="$("$QA_FIND" "$src" -name '*.yml' -newer "$stamp" -print 2>/dev/null | head -n1)"
   else
@@ -693,7 +782,7 @@ qa_check_nul() {
   # The pre-commit hook may run nul-cleanup itself (unconditional hygiene) and
   # set QA_SKIP_NUL=1 to avoid a double-run. Honor that.
   [ "${QA_SKIP_NUL:-0}" = "1" ] && { qa_dbg "nul-cleanup already run by pre-commit"; return 0; }
-  mode="$(qa_cfg nul_cleanup block)"
+  qa_cfg_v nul_cleanup block; mode="$QA_V"
   [ "$mode" = "off" ] && { qa_dbg "nul_cleanup off"; return 0; }
   [ -x "$QA_SELF_DIR/nul-cleanup.sh" ] || { qa_dbg "nul-cleanup.sh absent"; return 0; }
   qa_dbg "running nul-cleanup (mode=$mode)"
@@ -721,6 +810,77 @@ qa_check_nul() {
 # ast-grep's own `files:` globs handle per-language file targeting, so we pass
 # ALL staged source files and let the rules self-gate by language/path.
 # ----------------------------------------------------------------------------
+qa_astgrep_staged_ids() (
+  # Scan the index, including the caller's alternate GIT_INDEX_FILE. Copy raw
+  # blobs under their original paths so file globs still apply and neither
+  # checkout filters nor symlinks can substitute working-tree contents.
+  staged_dir="$(mktemp -d "${TMPDIR:-/tmp}/git-guard-astgrep.XXXXXX")" || exit 1
+  trap 'rm -rf -- "$staged_dir"' EXIT
+  config_dir="$(cd "$(dirname "$QA_SGCONFIG")" && pwd -P)" || exit 1
+  staged_scanner="$(command -v "$QA_SG")" || exit 1
+  case "$staged_scanner" in
+    /*|[a-zA-Z]:/*) : ;;
+    */*) staged_scanner="$PWD/$staged_scanner" ;;
+  esac
+  for staged_path do
+    case "$staged_path" in
+      */*)
+        staged_parent="$staged_dir/${staged_path%/*}"
+        [ -d "$staged_parent" ] || mkdir -p -- "$staged_parent" || exit 1 ;;
+    esac
+    git cat-file blob ":$staged_path" > "$staged_dir/$staged_path" || exit 1
+  done
+
+  staged_findings="$(
+    cd "$staged_dir" || exit 2
+    "$staged_scanner" scan -c "$config_dir/${QA_SGCONFIG##*/}" --json=compact -- "$@"
+  )"
+  scan_status=$?
+  case "$scan_status" in 0|1) : ;; *) exit 1 ;; esac
+  case "$staged_findings" in
+    '[]') [ "$scan_status" -eq 0 ] ;;
+    '['*']')
+      staged_ids="$(printf '%s\n' "$staged_findings" | qa_sg_rule_ids)"
+      [ -n "$staged_ids" ] || exit 1
+      printf '%s\n' "$staged_ids" ;;
+    *) exit 1 ;;
+  esac
+)
+
+qa_astgrep_autofix() {
+  # Do not rewrite files with local work. Query each literal path so Git's
+  # quoting and pathspec expansion cannot misclassify unusual filenames.
+  ag_fix_files="$(
+    for ag_path do
+      # H is an ordinary indexed path. Skip entries hidden from git diff by
+      # assume-unchanged (lowercase) or skip-worktree (S).
+      ag_status="$(git --literal-pathspecs ls-files -v -- "$ag_path")"
+      if [ -f "$ag_path" ] && [ ! -L "$ag_path" ] &&
+        [ "${ag_status%% *}" = H ] &&
+        git --literal-pathspecs diff --quiet --no-ext-diff -- "$ag_path"; then
+        printf '%s\n' "$ag_path"
+      else
+        qa_warn "skipping ast-grep autofix for '$ag_path': worktree is not a clean regular index entry."
+      fi
+    done
+  )"
+  [ -n "$ag_fix_files" ] || return 0
+  # shellcheck disable=SC2086  # split only at newlines, as in qa_astgrep_run
+  qa_ifs_lines; set -- $ag_fix_files; qa_ifs_restore
+
+  ag_pre="$($QA_SG scan -c "$QA_SGCONFIG" --json=compact -- "$@" 2>/dev/null | qa_sg_rule_ids)"
+  [ -n "$ag_pre" ] || return 0
+  # Capture the partial set before rewrites make fixed files appear unstaged.
+  QA_ORIG_PARTIAL="$(qa_partial_files)"; QA_ORIG_PARTIAL_DONE=1
+  qa_dbg "autofix pass (-U)"
+  "$QA_SG" scan -c "$QA_SGCONFIG" -U -- "$@" >/dev/null 2>&1 || true
+  for ag_path do
+    if ! git --literal-pathspecs diff --quiet --no-ext-diff -- "$ag_path"; then
+      qa_restage_safe "$ag_path"
+    fi
+  done
+}
+
 qa_astgrep_run() {
   master="$(qa_cfg astgrep warn)"
   [ "$master" = "off" ] && { qa_dbg "astgrep off"; return 0; }
@@ -740,25 +900,14 @@ qa_astgrep_run() {
   # 1. Auto-fix pass (OPT-IN). Default OFF: a fix: like println!->tracing::info!
   #    would silently create a NON-COMPILING commit in repos without `tracing`.
   if [ "$(qa_cfg astgrep_autofix off)" = "on" ]; then
-    pre="$($QA_SG scan -c "$QA_SGCONFIG" --json=compact "$@" 2>/dev/null | qa_sg_rule_ids)"
-    if [ -n "$pre" ]; then
-      # Snapshot the partial set NOW, BEFORE -U rewrites anything (the lazy
-      # snapshot would otherwise fire after the rewrite and mis-flag every fixed
-      # file as partial).
-      QA_ORIG_PARTIAL="$(qa_partial_files)"; QA_ORIG_PARTIAL_DONE=1
-      qa_dbg "autofix pass (-U)"
-      "$QA_SG" scan -c "$QA_SGCONFIG" -U "$@" >/dev/null 2>&1 || true
-      for f in "$@"; do
-        # only restage files ast-grep actually changed (now showing unstaged)
-        if git diff --name-only -- "$f" 2>/dev/null | grep -qxF -- "$f"; then
-          qa_restage_safe "$f"
-        fi
-      done
-    fi
+    qa_astgrep_autofix "$@"
   fi
 
-  # 2. Detection pass: one scan, classify by ruleId.
-  ids="$($QA_SG scan -c "$QA_SGCONFIG" --json=compact "$@" 2>/dev/null | qa_sg_rule_ids)"
+  # 2. Detection pass: scan the resulting index, then classify by ruleId.
+  if ! ids="$(qa_astgrep_staged_ids "$@")"; then
+    qa_block "ast-grep could not scan the staged source files."
+    return 0
+  fi
   [ -n "$ids" ] || return 0
   for rid in $ids; do
     case " $rid " in
@@ -829,7 +978,7 @@ qa_check_rust() {
   [ -n "$files" ] || return 0
   have cargo || { qa_dbg "cargo absent"; return 0; }
 
-  fmt_mode="$(qa_cfg rust.fmt warn)"
+  qa_cfg_v rust.fmt warn; fmt_mode="$QA_V"
   if [ "$fmt_mode" != "off" ]; then
     # Staged-scope advisory only: never auto `cargo fmt --all` (would reformat
     # unstaged/whole-workspace files -> partial-staging hazard).
@@ -842,7 +991,7 @@ qa_check_rust() {
     fi
   fi
 
-  clippy_mode="$(qa_cfg rust.clippy off)"
+  qa_cfg_v rust.clippy off; clippy_mode="$QA_V"
   if [ "$clippy_mode" != "off" ]; then
     qa_dbg "running clippy (mode=$clippy_mode) — may be slow"
     if ! ( cd "$REPO_ROOT" && cargo clippy --all-targets -- -D warnings >/dev/null 2>&1 ); then
@@ -981,12 +1130,13 @@ qa_check_python() {
   # Prefer each tool from the repo's own virtualenv over an ambient PATH copy —
   # see qa_py_tool. A repo pinned to an older linter must not be blocked by a
   # newer one it never asked for.
+  qa_main_checkout_root_init
   QA_RUFF="$(qa_py_tool ruff)"
   QA_MYPY="$(qa_py_tool mypy)"
   QA_BASEDPYRIGHT="$(qa_py_tool basedpyright)"
 
   # ruff check
-  rc_mode="$(qa_cfg python.ruff_check block)"
+  qa_cfg_v python.ruff_check block; rc_mode="$QA_V"
   if [ "$rc_mode" != "off" ] && [ -n "$QA_RUFF" ]; then
     if [ -f "$REPO_ROOT/pyproject.toml" ] && grep -q '\[tool.ruff' "$REPO_ROOT/pyproject.toml" 2>/dev/null; then
       ruff_args=""   # use repo config
@@ -1007,7 +1157,7 @@ qa_check_python() {
   fi
 
   # ruff format (WARN if it would change staged files; no auto-restage of partial)
-  rf_mode="$(qa_cfg python.ruff_format warn)"
+  qa_cfg_v python.ruff_format warn; rf_mode="$QA_V"
   if [ "$rf_mode" != "off" ] && [ -n "$QA_RUFF" ]; then
     rf_isolated=""
     [ -n "${ruff_args:-}" ] && rf_isolated="--isolated"
@@ -1022,7 +1172,7 @@ qa_check_python() {
   fi
 
   # mypy (warn by default — strict mypy needs full project context+stubs)
-  mp_mode="$(qa_cfg python.mypy warn)"
+  qa_cfg_v python.mypy warn; mp_mode="$QA_V"
   if [ "$mp_mode" != "off" ] && [ -n "$QA_MYPY" ]; then
     mp_files="$(qa_python_scoped_files mypy "$@")"; mp_scope_rc=$?
     # shellcheck disable=SC2086  # newline-delimited staged paths, split on newlines only (qa_ifs_lines)
@@ -1060,7 +1210,7 @@ qa_check_python() {
   fi
 
   # basedpyright (often absent -> skip silently)
-  bp_mode="$(qa_cfg python.basedpyright warn)"
+  qa_cfg_v python.basedpyright warn; bp_mode="$QA_V"
   if [ "$bp_mode" != "off" ] && [ -n "$QA_BASEDPYRIGHT" ]; then
     bp_files="$(qa_python_scoped_files basedpyright "$@")"; bp_scope_rc=$?
     # shellcheck disable=SC2086  # newline-delimited staged paths, split on newlines only (qa_ifs_lines)
@@ -1091,7 +1241,7 @@ qa_check_python() {
 qa_check_shell() {
   files="$(qa_staged_match '\.(sh|bash)$')"
   [ -n "$files" ] || return 0
-  mode="$(qa_cfg shell.shellcheck block)"
+  qa_cfg_v shell.shellcheck block; mode="$QA_V"
   [ "$mode" = "off" ] && return 0
   have shellcheck || { qa_dbg "shellcheck absent"; return 0; }
   # shellcheck disable=SC2086  # split on newlines only (qa_ifs_lines), names stay whole
@@ -1109,12 +1259,85 @@ qa_check_shell() {
 }
 
 # ----------------------------------------------------------------------------
+# CHECK: C/C++ (clang-format --dry-run --Werror on staged index content -> warn)
+# ----------------------------------------------------------------------------
+qa_check_cpp() {
+  files="$(qa_staged_match '\.(c|h|cc|cpp|cxx|hh|hpp|hxx)$')"
+  [ -n "$files" ] || return 0
+  mode="$(qa_cfg cpp.clang_format warn)"
+  [ "$mode" = "off" ] && return 0
+  have clang-format || { qa_dbg "clang-format absent"; return 0; }
+  _cpp_tmp="$(mktemp "${TMPDIR:-/tmp}/qa-cpp.XXXXXX")" || {
+    qa_block "clang-format gate: cannot create temp file."
+    return 0
+  }
+  _bad=""
+  _read_err=""
+  qa_ifs_lines
+  for f in $files; do
+    case "$f" in
+      vendor/*|*/vendor/*|_vendor/*|*/_vendor/*|third_party/*|*/third_party/*|external*/*|*/external*/*) continue ;;
+    esac
+    _mode="$(git -C "$REPO_ROOT" ls-files --stage -- "$f" 2>/dev/null | awk 'NR==1 { print $1 }')"
+    case "$_mode" in
+      100644|100755) ;;
+      *) continue ;;
+    esac
+    if ! git -C "$REPO_ROOT" show ":$f" > "$_cpp_tmp" 2>/dev/null; then
+      _read_err="${_read_err}${_read_err:+ }$f"
+      continue
+    fi
+    if ! ( cd "$REPO_ROOT" && clang-format --dry-run --Werror --assume-filename="$f" ) < "$_cpp_tmp" >/dev/null 2>&1; then
+      _bad="${_bad}${_bad:+ }$f"
+    fi
+  done
+  qa_ifs_restore
+  rm -f "$_cpp_tmp"
+  if [ -n "$_read_err" ]; then
+    qa_block "clang-format gate: failed to read staged content for: $_read_err."
+  fi
+  if [ -n "$_bad" ]; then
+    if [ "$mode" = "block" ]; then
+      qa_block "clang-format differences: $_bad."
+    else
+      qa_warn "clang-format would change files (non-blocking): $_bad."
+    fi
+  fi
+}
+
+# ----------------------------------------------------------------------------
+# CHECK: Fleet policy (changed lines in staged diff; zero Python dependency)
+#   - policy.python_min_version: reject newly added Python <=3.12 floors/pins
+#   - policy.retired_vigil_ref:  reject newly added retired vigil-paradigm/ or
+#                                renamed David-Martel/vigil-* GitHub URLs
+# ----------------------------------------------------------------------------
+qa_check_fleet_policy() {
+  _py_mode="$(qa_cfg policy.python_min_version block)"
+  _vigil_mode="$(qa_cfg policy.retired_vigil_ref block)"
+  [ "$_py_mode" = "off" ] && [ "$_vigil_mode" = "off" ] && return 0
+  if [ ! -f "$QA_SELF_DIR/fleet_policy.sh" ]; then
+    qa_block "hooks/common/fleet_policy.sh is missing; reinstall git-guard."
+    return 0
+  fi
+  sh "$QA_SELF_DIR/fleet_policy.sh" \
+    --python-min-version "$_py_mode" \
+    --retired-vigil-ref "$_vigil_mode" \
+    --repo-root "$REPO_ROOT"
+  _fp_rc=$?
+  if [ "$_fp_rc" -eq 1 ]; then
+    QA_FAILED=1
+  elif [ "$_fp_rc" -ne 0 ]; then
+    qa_block "fleet_policy.sh failed (exit $_fp_rc)."
+  fi
+}
+
+# ----------------------------------------------------------------------------
 # CHECK: C# (dotnet format if available -> warn)
 # ----------------------------------------------------------------------------
 qa_check_csharp() {
   files="$(qa_staged_match '\.cs$')"
   [ -n "$files" ] || return 0
-  mode="$(qa_cfg csharp.format warn)"
+  qa_cfg_v csharp.format warn; mode="$QA_V"
   [ "$mode" = "off" ] && return 0
   have dotnet || { qa_dbg "dotnet absent"; return 0; }
   if ! ( cd "$REPO_ROOT" && dotnet format --verify-no-changes >/dev/null 2>&1 ); then
@@ -1153,7 +1376,7 @@ qa_check_csharp() {
 qa_check_powershell() {
   files="$(qa_staged_match '\.(ps1|psm1|psd1)$')"
   [ -n "$files" ] || return 0
-  mode="$(qa_cfg powershell.psscriptanalyzer warn)"
+  qa_cfg_v powershell.psscriptanalyzer warn; mode="$QA_V"
   [ "$mode" = "off" ] && return 0
 
   # Prefer pwsh (fast, cross-platform); fall back to Windows PowerShell.
@@ -1236,42 +1459,124 @@ qa_check_powershell() {
 # CHECK: structured-data validation (json block, yaml warn) — cheap, real.
 # Uses python only if present; never forces uv install.
 # ----------------------------------------------------------------------------
+# qa_validate_files KIND NAME... — KIND is json or yaml; NAMEs are staged paths.
+# Sets QA_VALIDATE_BAD to the names whose working-tree file does not parse, one
+# per line in the given order, and returns 0; returns 3 when PyYAML cannot be
+# imported (the check is skipped, as before). Names that are not regular files
+# are skipped, as before.
+#
+# One interpreter parses every file: an interpreter start costs 100-400 ms on
+# Windows, and the per-file loop paid it once per staged file. Paths go through
+# stdin, not argv, so no command-line limit applies; the script answers with the
+# 1-based positions of the files that failed. If the batch itself cannot finish
+# (the interpreter dies, or answers with anything but positions), every file is
+# checked on its own exactly as before, so a crash can never pass a bad file.
+qa_validate_batch_py='import os, sys
+kind = sys.argv[1]
+try:
+    if kind == "yaml":
+        import yaml
+        load = yaml.safe_load
+    else:
+        import json
+        load = json.loads
+except ImportError:
+    raise SystemExit(3)
+paths = sys.stdin.buffer.read().split(b"\n")
+if paths and paths[-1] == b"":
+    paths.pop()
+bad = []
+for position, raw in enumerate(paths, 1):
+    try:
+        with open(os.fsdecode(raw), "rb") as stream:
+            load(stream.read())
+    except BaseException:  # the per-file check failed on any non-zero exit
+        bad.append(b"%d\n" % position)
+sys.stdout.buffer.write(b"".join(bad))'
+qa_validate_files() {
+  _qvf_kind="$1"; shift
+  _qvf_list=""
+  for _qvf_name in "$@"; do
+    [ -f "$REPO_ROOT/$_qvf_name" ] && _qvf_list="$_qvf_list$_qvf_name
+"
+  done
+  QA_VALIDATE_BAD=""
+  [ -n "$_qvf_list" ] || return 0
+  # shellcheck disable=SC2086  # split on newlines only (qa_ifs_lines), names stay whole
+  qa_ifs_lines; set -- $_qvf_list; qa_ifs_restore
+  _qvf_out="$(for _qvf_name in "$@"; do printf '%s\n' "$REPO_ROOT/$_qvf_name"; done |
+    "$QA_PY" -c "$qa_validate_batch_py" "$_qvf_kind" 2>/dev/null)"
+  _qvf_rc=$?
+  if [ "$_qvf_rc" = 3 ] && [ "$_qvf_kind" = yaml ]; then return 3; fi
+  if [ "$_qvf_rc" = 0 ]; then
+    _qvf_bad=""
+    _qvf_ok=1
+    for _qvf_pos in $_qvf_out; do
+      _qvf_pos="${_qvf_pos%"$QA_CR"}"
+      case "$_qvf_pos" in ''|*[!0-9]*) _qvf_ok=0; break ;; esac
+      _qvf_i=0
+      _qvf_hit=0
+      for _qvf_name in "$@"; do
+        _qvf_i=$((_qvf_i + 1))
+        if [ "$_qvf_i" = "$_qvf_pos" ]; then _qvf_bad="$_qvf_bad$_qvf_name
+"; _qvf_hit=1; break; fi
+      done
+      [ "$_qvf_hit" = 1 ] || { _qvf_ok=0; break; }
+    done
+    if [ "$_qvf_ok" = 1 ]; then QA_VALIDATE_BAD="$_qvf_bad"; return 0; fi
+  fi
+  # Fallback: the original one-interpreter-per-file check.
+  qa_dbg "batched $_qvf_kind validation did not finish (rc=$_qvf_rc); checking file by file"
+  if [ "$_qvf_kind" = yaml ]; then
+    "$QA_PY" -c "import yaml" >/dev/null 2>&1 || return 3
+  fi
+  for _qvf_name in "$@"; do
+    if [ "$_qvf_kind" = yaml ]; then
+      "$QA_PY" -c "import yaml,sys; yaml.safe_load(open(sys.argv[1],'rb').read())" "$REPO_ROOT/$_qvf_name" >/dev/null 2>&1
+    else
+      "$QA_PY" -c "import json,sys; json.loads(open(sys.argv[1],'rb').read())" "$REPO_ROOT/$_qvf_name" >/dev/null 2>&1
+    fi || QA_VALIDATE_BAD="$QA_VALIDATE_BAD$_qvf_name
+"
+  done
+  return 0
+}
 qa_check_validate() {
   [ -n "$QA_PY" ] || { qa_dbg "no python interpreter -> structured-data validation skipped"; return 0; }
-  jmode="$(qa_cfg validate.json block)"
+  qa_cfg_v validate.json block; jmode="$QA_V"
   if [ "$jmode" != "off" ]; then
     jf="$(qa_staged_match '\.json$')"
     if [ -n "$jf" ]; then
+      # shellcheck disable=SC2086  # split on newlines only (qa_ifs_lines), names stay whole
+      qa_ifs_lines; set -- $jf; qa_ifs_restore
+      qa_validate_files json "$@"
       qa_ifs_lines
-      for f in $jf; do
-        [ -f "$REPO_ROOT/$f" ] || continue
-        if ! "$QA_PY" -c "import json,sys; json.loads(open(sys.argv[1],'rb').read())" "$REPO_ROOT/$f" >/dev/null 2>&1; then
-          if [ "$jmode" = "block" ]; then
-            qa_block "invalid JSON: $f."
-          else
-            qa_warn "invalid JSON: $f (non-blocking)."
-          fi
+      for f in $QA_VALIDATE_BAD; do
+        if [ "$jmode" = "block" ]; then
+          qa_block "invalid JSON: $f."
+        else
+          qa_warn "invalid JSON: $f (non-blocking)."
         fi
       done
       qa_ifs_restore
     fi
   fi
-  ymode="$(qa_cfg validate.yaml warn)"
+  qa_cfg_v validate.yaml warn; ymode="$QA_V"
   if [ "$ymode" != "off" ]; then
     yf="$(qa_staged_match '\.(yml|yaml)$')"
-    if [ -n "$yf" ] && "$QA_PY" -c "import yaml" >/dev/null 2>&1; then
-      qa_ifs_lines
-      for f in $yf; do
-        [ -f "$REPO_ROOT/$f" ] || continue
-        if ! "$QA_PY" -c "import yaml,sys; yaml.safe_load(open(sys.argv[1],'rb').read())" "$REPO_ROOT/$f" >/dev/null 2>&1; then
+    if [ -n "$yf" ]; then
+      # shellcheck disable=SC2086  # split on newlines only (qa_ifs_lines), names stay whole
+      qa_ifs_lines; set -- $yf; qa_ifs_restore
+      if qa_validate_files yaml "$@"; then
+        qa_ifs_lines
+        for f in $QA_VALIDATE_BAD; do
           if [ "$ymode" = "block" ]; then
             qa_block "invalid YAML: $f."
           else
             qa_warn "invalid YAML: $f (non-blocking)."
           fi
-        fi
-      done
-      qa_ifs_restore
+        done
+        qa_ifs_restore
+      fi
     fi
   fi
 }
@@ -1280,11 +1585,40 @@ qa_check_validate() {
 # CHECK: large file guard (warn)
 # ----------------------------------------------------------------------------
 qa_check_largefile() {
-  mode="$(qa_cfg largefile warn)"
+  qa_cfg_v largefile warn; mode="$QA_V"
   [ "$mode" = "off" ] && return 0
-  kb="$(qa_cfg largefile_kb 5120)"
+  qa_cfg_v largefile_kb 5120; kb="$QA_V"
   case "$kb" in ''|*[!0-9]*) kb=5120 ;; esac
   max=$((kb * 1024))
+  # One find over every staged file prints only those over the limit (-H reads
+  # through a symlink as `[ -f ]` and `wc -c <` did); `wc -c` then runs only for
+  # those, to print the size. The per-file loop below cost two forks per staged
+  # file. If find cannot finish, the loop runs as before.
+  [ -n "$QA_STAGED" ] || return 0
+  _qlf_list=""
+  qa_ifs_lines
+  for f in $QA_STAGED; do
+    [ -f "$REPO_ROOT/$f" ] && _qlf_list="$_qlf_list$REPO_ROOT/$f
+"
+  done
+  qa_ifs_restore
+  [ -n "$_qlf_list" ] || return 0
+  # xargs keeps the command line under the host's limit; the paths carry no
+  # newline (QA_STAGED), so a NUL-separated list is exact.
+  # shellcheck disable=SC2016  # $1/$2/$@ belong to the inner sh, not this one
+  if _qlf_big="$(printf '%s' "$_qlf_list" | tr '\n' '\000' |
+      xargs -0 sh -c 'qlf_find=$1; qlf_size=$2; shift 2; exec "$qlf_find" -H "$@" -prune -size "$qlf_size" -print' \
+        qa-largefile "$QA_FIND" "+${max}c" 2>/dev/null)"; then
+    qa_ifs_lines
+    for _qlf_path in $_qlf_big; do
+      f="${_qlf_path#"$REPO_ROOT/"}"
+      sz=$(wc -c < "$_qlf_path" 2>/dev/null || echo 0)
+      printf 'qa-gate WARN: large staged file %s (%s bytes > %s KB) — consider Git LFS. (non-blocking)\n' "$f" "$sz" "$kb" >&2
+    done
+    qa_ifs_restore
+    return 0
+  fi
+  qa_dbg "batched large-file check did not finish; checking file by file"
   # `|| [ -n "$f" ]`: qa_staged_all prints no trailing newline, so a bare
   # `read` dropped the LAST staged file, and a single-file commit was never
   # size-checked at all (found by tests/25-preserve-exemption.t.sh).
@@ -1311,10 +1645,11 @@ qa_main() {
   # sets qa.enabled=off on a later, valid line would silently exit 0 despite
   # an earlier malformed line) skip the very block it caused.
   [ "$QA_CFG_MALFORMED" = "0" ] || exit 1
-  [ "$(qa_cfg qa.enabled on)" = "on" ] || { qa_dbg "qa.enabled=off -> skip"; exit 0; }
+  qa_cfg_v qa.enabled on; qa_enabled="$QA_V"
+  [ "$qa_enabled" = "on" ] || { qa_dbg "qa.enabled=off -> skip"; exit 0; }
   # Fast no-op when nothing is staged. A staged name with a newline is not in QA_STAGED,
   # so it counts here, or a commit of only such names skipped qa_check_staged_names.
-  [ -n "$(qa_staged_all)" ] || [ -n "$QA_STAGED_NL" ] || { qa_dbg "no staged files"; exit 0; }
+  [ -n "$QA_STAGED" ] || [ -n "$QA_STAGED_NL" ] || { qa_dbg "no staged files"; exit 0; }
 
   # Restricted run for sibling hooks: only the named STRUCTURAL checks
   # (hooks/common/preserve.sh, the preserve/* exemption). An unknown name
@@ -1345,8 +1680,13 @@ qa_main() {
   qa_check_shell
   qa_check_python
   qa_check_rust
+  qa_check_cpp
   qa_check_csharp
   qa_check_powershell
+
+  # Fleet policy on changed lines of the staged diff (Python >=3.14 floor +
+  # retired vigil-paradigm / renamed David-Martel/vigil-* URLs).
+  qa_check_fleet_policy
 
   # ast-grep: ONE batched scan over core/security/rust/csharp/powershell rules.
   # Rules self-gate by language via their `language:`/`files:` fields. Trio

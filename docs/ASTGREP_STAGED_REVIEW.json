@@ -1,0 +1,26 @@
+{
+  "schema_version": 1,
+  "source_commit": "1f0cc3c778441200961183eac0b9f3a1edf3c516",
+  "hash_normalization": "UTF-8 with LF line endings. The selector spans the declaration through the closing brace without a trailing newline.",
+  "source_hashes": {
+    "hooks/common/qa_gate.sh": "b91a4ae8171c6413256a3d30d79338d6b5fdfab2d6067a2dcad487a925521b05",
+    "tests/08-panic-set.t.sh": "c3adedf026fe147241879f9beb95087ee27bc699b1bc74fec1954373502a8c27"
+  },
+  "rows": [
+    {
+      "selector": "tests/08-panic-set.t.sh::t_case_panic_set",
+      "selector_sha256": "efc638c1a783e5af2d42e01ff1e33afb96c7b73713fc5a116f44f99f1fee87e3",
+      "reviewer": "codex-p1gen9-tooling-gate",
+      "reviewer_type": "independent-agent",
+      "reviewed_utc_date": "2026-12-04",
+      "disposition": "keep",
+      "review_rationale": "Both directions of index and worktree disagreement preserve strict panic enforcement. The mixed-stage fixture verifies unchanged working and index bytes, preserves assumed-unchanged files, and still exercises the fully staged auto-fix."
+    }
+  ],
+  "verification": {
+    "command": "sh tests/run.sh panic_set vendor_glob_paths vendor_glob_gate",
+    "platform": "Windows Git Bash and ast-grep 0.51",
+    "result": "34 passed, 0 failed, 0 skipped",
+    "negative_controls": "The original detector incorrectly accepted a staged panic and blocked a clean staged file. The original auto-fix also changed a partially staged working copy."
+  }
+}

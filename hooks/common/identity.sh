@@ -52,15 +52,19 @@
 #   warn (default) or block (GIT_GUARD_IDENTITY=enforce).
 #
 # Environment:
-#   GIT_GUARD_IDENTITY            off | warn (default) | enforce   (hooks only)
-#   GIT_GUARD_ALLOWED_SIGNERS     allowed_signers file (beats git config)
-#   GIT_GUARD_IDENTITY_KEYDIR     key directory (default ~/.ssh/agent-signing)
-#   GIT_GUARD_HOST                host name used in key names (default: hostname)
-#   GIT_GUARD_AGENT_PRINCIPALS    agent principals (default "claude codex jules gemini copilot")
+#   GIT_GUARD_IDENTITY              off | warn (default) | enforce   (hooks only)
+#   GIT_GUARD_ALLOWED_SIGNERS       allowed_signers file (beats git config)
+#   GIT_GUARD_IDENTITY_KEYDIR       key directory (default ~/.ssh/agent-signing)
+#   GIT_GUARD_HOST                  host name used in key names (default: hostname)
+#   GIT_GUARD_AGENT_PRINCIPALS      agent principals (default "claude codex jules gemini copilot")
 #   GIT_GUARD_IDENTITY_MAX_COMMITS  pre-push range cap (default 500)
+#   GIT_GUARD_IDENTITY_WORKER_BIN   explicit compiled git-guard-identity-worker binary
+#                                   (fail closed if missing/non-executable)
+#   GIT_GUARD_IDENTITY_WORKER_MODE  set to "python" to force hooks/common/identity_worker.py
 #
 # POSIX sh + git + ssh-keygen. verify bounds its signature query natively on Linux and
-# other POSIX hosts (GNU or uutils timeout); Windows still uses uv and existing Python.
+# other POSIX hosts (GNU or uutils timeout); Windows prefers a compiled Rust worker
+# (tools/git-guard-identity-worker) when present and falls back to uv + identity_worker.py.
 
 set -u
 
@@ -420,7 +424,9 @@ gg_verify_rows() {
     *) gg_die "verify: gitGuard.identityTimeoutSeconds must be an integer from 1 to 300" ;;
   esac
   out="$(mktemp "${TMPDIR:-/tmp}/gg-id.XXXXXX")" || gg_die "mktemp failed"
-  if gg_native_runner; then
+  if [ -n "${GIT_GUARD_IDENTITY_WORKER_BIN:-}" ] && [ "${GIT_GUARD_IDENTITY_WORKER_MODE:-}" != "python" ]; then
+    gg_verify_worker "$out" "$deadline" "$signers" "$@"
+  elif gg_native_runner; then
     # Interpreter-free (git-guard #118): no Python, uv or probe on this route.
     gg_verify_native "$out" "$deadline" "$signers" "$@"
   else
@@ -510,21 +516,88 @@ gvn_stop() {
   gvn_pid="" gvn_tmp=""
 }
 
-# gg_verify_worker OUT DEADLINE SIGNERS REV-ARGS... ; the contained Python worker (Windows).
+# gg_resolve_rust_worker: set gvw_rust_bin to a compiled git-guard-identity-worker
+# binary when available and not forced to Python via GIT_GUARD_IDENTITY_WORKER_MODE=python.
+# Priority:
+#   1. $GIT_GUARD_IDENTITY_WORKER_BIN (fail closed if missing or non-executable)
+#   2. $GG_ID_DIR/../../tools/git-guard-identity-worker/target/release/<binary>
+#   3. ${HOME:-}/.local/share/git-guard/bin/<binary> (or ${USERPROFILE:-})
+gg_resolve_rust_worker() {
+  gvw_rust_bin=""
+  if [ "${GIT_GUARD_IDENTITY_WORKER_MODE:-}" = "python" ]; then
+    return 1
+  fi
+  if [ -n "${GIT_GUARD_IDENTITY_WORKER_BIN:-}" ]; then
+    if [ -f "$GIT_GUARD_IDENTITY_WORKER_BIN" ] && [ -x "$GIT_GUARD_IDENTITY_WORKER_BIN" ]; then
+      gvw_rust_bin="$GIT_GUARD_IDENTITY_WORKER_BIN"
+      return 0
+    fi
+    rm -f "$out"
+    gg_die "verify: GIT_GUARD_IDENTITY_WORKER_BIN '$GIT_GUARD_IDENTITY_WORKER_BIN' is missing or not executable"
+  fi
+  gvw_name="git-guard-identity-worker"
+  case "$(uname -s 2>/dev/null || :)" in
+    MINGW*|MSYS*|CYGWIN*|Windows_NT) gvw_name="git-guard-identity-worker.exe" ;;
+  esac
+  gvw_cand="$GG_ID_DIR/../../tools/git-guard-identity-worker/target/release/$gvw_name"
+  if [ -f "$gvw_cand" ] && [ -x "$gvw_cand" ]; then
+    gvw_rust_bin="$gvw_cand"
+    return 0
+  fi
+  if [ -n "${HOME:-}" ]; then
+    gvw_cand="$HOME/.local/share/git-guard/bin/$gvw_name"
+    if [ -f "$gvw_cand" ] && [ -x "$gvw_cand" ]; then
+      gvw_rust_bin="$gvw_cand"
+      return 0
+    fi
+  fi
+  if [ -n "${USERPROFILE:-}" ]; then
+    gvw_up="$USERPROFILE"
+    if command -v cygpath >/dev/null 2>&1; then
+      gvw_up="$(cygpath -u "$gvw_up" 2>/dev/null || printf '%s' "$gvw_up")"
+    fi
+    gvw_cand="$gvw_up/.local/share/git-guard/bin/$gvw_name"
+    if [ -f "$gvw_cand" ] && [ -x "$gvw_cand" ]; then
+      gvw_rust_bin="$gvw_cand"
+      return 0
+    fi
+  fi
+  return 1
+}
+
+# gg_verify_worker OUT DEADLINE SIGNERS REV-ARGS... ; contained worker (Windows, or explicit Rust worker).
 gg_verify_worker() {
   out="$1" deadline="$2" signers="$3"; shift 3
-  command -v uv >/dev/null 2>&1 || { rm -f "$out"; gg_die "verify: install uv and an existing Python runtime for bounded signature verification"; }
-  worker="$GG_ID_DIR/identity_worker.py"
-  [ -f "$worker" ] || gg_die "verify: missing identity_worker.py; reinstall this git-guard release"
+  gvw_rust_bin=""
+  gg_resolve_rust_worker || gvw_rust_bin=""
   git_exe="$(command -v git)" || { rm -f "$out"; gg_die "verify: git unavailable"; }
   err="$(mktemp "${TMPDIR:-/tmp}/gg-id-err.XXXXXX")" || { rm -f "$out"; gg_die "mktemp failed"; }
   supervisor="$(mktemp "${TMPDIR:-/tmp}/gg-id-worker.XXXXXX")" || { rm -f "$out" "$err"; gg_die "mktemp failed"; }
   worker_out="$out" worker_err="$err"
-  # Native Python cannot consume MSYS /c/... paths. Preserve every Git argument.
+  # Native Windows workers cannot consume MSYS /c/... paths. Preserve every Git argument.
   if command -v cygpath >/dev/null 2>&1; then
-    worker="$(cygpath -aw "$worker")"
     worker_out="$(cygpath -aw "$out")" worker_err="$(cygpath -aw "$err")"
     git_exe="$(cygpath -aw "$git_exe")"
+  fi
+  if [ -n "$gvw_rust_bin" ]; then
+    # Compiled standalone Rust supervisor: zero uv, zero Python.
+    if ! "$gvw_rust_bin" \
+         --timeout-seconds "$deadline" --output "$worker_out" --error "$worker_err" -- \
+         "$git_exe" -c "gpg.ssh.allowedSignersFile=$signers" -c log.showSignature=false \
+         log --no-show-signature "--format=$GG_VERIFY_FMT" "$@" 2>"$supervisor"; then
+      head -c 4096 "$supervisor" >&2
+      head -c 4096 "$err" >&2
+      rm -f "$out" "$err" "$supervisor"
+      gg_die "verify: bounded signature query failed; check git-guard-identity-worker and verifier configuration"
+    fi
+    rm -f "$err" "$supervisor"
+    return 0
+  fi
+  command -v uv >/dev/null 2>&1 || { rm -f "$out" "$err" "$supervisor"; gg_die "verify: install uv and an existing Python runtime for bounded signature verification"; }
+  worker="$GG_ID_DIR/identity_worker.py"
+  [ -f "$worker" ] || { rm -f "$out" "$err" "$supervisor"; gg_die "verify: missing identity_worker.py; reinstall this git-guard release"; }
+  if command -v cygpath >/dev/null 2>&1; then
+    worker="$(cygpath -aw "$worker")"
   fi
   # log.showSignature would splice raw ssh-keygen output into the format.
   # Offline means no package resolution/downloads; missing runtime fails closed.

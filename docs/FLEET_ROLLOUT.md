@@ -129,14 +129,33 @@ host, written by plumbing, made in a web editor, or rebased onto unscanned
 history reaches the remote through a covered host without that scan. So
 pre-push also scans every commit the push publishes: commits reachable from the
 pushed refs but not from what the destination is known to hold: the old values
-it reported for the pushed refs and, when the push names a configured remote
-whose push URL is its fetch URL, that remote's tracking refs
-(`--remotes=<name>`). With a separate `pushurl` or a `pushInsteadOf` rewrite
-the tracking refs describe another repository, so they are not used. Another remote's history is
-never excluded, so a commit fetched from one remote and pushed by URL to an
-empty destination is scanned. A new branch pushed by URL therefore scans its
-history; the scan covers at most the newest 500 commits and says so when there
-are more. A hit blocks the
+it reported for the pushed refs and tracking refs from matching remotes with a
+standard, disjoint fetch namespace. The destination is the URL git pushes to,
+with `pushurl` and `pushInsteadOf` applied. It names a
+remote's repository when the two URLs are equal, or when normalisation agrees:
+on well-known single-namespace forges (`github.com`, `gitlab.com`,
+`bitbucket.org`), `https`, `http`, `git`, `ssh://git@host/path` (including
+`git+ssh` / `ssh+git`), and SCP-like `git@host:path` share one key across host
+case, HTTP(S) userinfo, a trailing `.git` suffix, and trailing slashes. On other
+hosts, unauthenticated `https`/`http`/`git` URLs compare host and scheme case
+without changing the path. Authenticated web URLs and SSH/SCP URLs require an
+exact match. Standard SSH servers resolve SCP-like
+`user@host:rel` relative to that user's home directory while `ssh://user@host/abs`
+and `host:/abs` are root-absolute. So a push by URL to a configured forge remote,
+and a `git@` ssh `pushurl` beside an https fetch URL on those forges, are
+bounded by that remote's tracking refs. A port, a home-relative (`~`) path, an
+SCP root-absolute (`host:/abs`) path, a trailing `/.git` segment, a non-`git`
+SSH user, another owner, or a look-alike host never match. Local paths (and
+empty-authority `file:///abs` URLs, never authority-bearing `file://host/...` or
+`file:////...`) match only their own spelling apart from trailing slashes.
+Any destination spelling containing `%` requires exact equality. Git can decode
+URL escapes while treating the same characters in a local path literally.
+A `pushurl` outside known fetch repositories has no tracking match. Nested remote names or
+custom fetch destinations can make tracking ownership ambiguous. In that case,
+the scan uses the old values reported by the destination. For a new branch
+without verified tracking history, the hook reports the reason and commit
+count. It omits the raw URL. The scan covers at most the newest 500 commits
+and reports when there are more. A hit blocks the
 push and names the commit, file and line. If the line is genuinely not a
 secret, tag it `# pragma: allowlist secret` in a new commit that rewrites it.
 

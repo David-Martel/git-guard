@@ -112,6 +112,61 @@ t_case_panic_set() {
   t_expect_rc 1 "$rc" "astgrep_panics=strict: raw index BLOCKS"
   rm -f "$logf"; gg_rmrepo "$r"
 
+  # Protects local work in partially staged files and the strict commit gate.
+  # Detects either an unstaged panic blocking a good index or an unstaged fix
+  # masking a panic in the index. Needs ast-grep and an isolated Git index.
+  # Breadcrumb: hooks/common/qa_gate.sh qa_astgrep_run.
+  r="$(gg_mktemp_repo)"
+  gg_write_conf "$r" "astgrep_panics=strict"
+  gg_fixture_fixed_size_init "$r"
+  mv "$r/src/lib.rs" "$r/src/staged module.rs"
+  ( cd "$r" && git add -A )
+  gg_fixture_unwrap "$r"
+  mv "$r/src/lib.rs" "$r/src/staged module.rs"
+  logf="$(gg_tmp_log)"
+  gg_run_gate_log "$r" "$logf"; rc=$?
+  t_expect_rc 0 "$rc" "strict mode accepts clean staged Rust despite an unstaged panic"
+  ( cd "$r" && git add -- 'src/staged module.rs' )
+  gg_fixture_fixed_size_init "$r"
+  mv "$r/src/lib.rs" "$r/src/staged module.rs"
+  gg_run_gate_log "$r" "$logf"; rc=$?
+  t_expect_rc 1 "$rc" "strict mode blocks a staged panic despite an unstaged fix"
+  grep -q 'panic-set' "$logf" && t_ok "the staged panic has an ast-grep diagnostic" \
+    || t_fail "the staged panic had no ast-grep diagnostic"
+  rm -f "$logf"; gg_rmrepo "$r"
+
+  # Protects partially staged Rust from the opt-in fixer. Detects writes to
+  # either the working copy or its index entry. Needs the bundled allow fix.
+  # Breadcrumb: hooks/common/qa_gate.sh qa_astgrep_autofix.
+  r="$(gg_mktemp_repo)"
+  gg_write_conf "$r" "astgrep_autofix=on"
+  gg_fixture_allow_attr "$r"
+  cp "$r/src/lib.rs" "$r/src/fully-staged.rs"
+  cp "$r/src/lib.rs" "$r/src/assumed.rs"
+  ( cd "$r" && git add -A )
+  git -C "$r" update-index --assume-unchanged -- src/assumed.rs
+  printf '\n// Work hidden from git diff.\n' >> "$r/src/assumed.rs"
+  assumed_before="$(git -C "$r" hash-object src/assumed.rs)"
+  staged_before="$(git -C "$r" rev-parse :src/lib.rs)"
+  printf '\n// Local edit.\n' >> "$r/src/lib.rs"
+  working_before="$(git -C "$r" hash-object src/lib.rs)"
+  logf="$(gg_tmp_log)"
+  gg_run_gate_log "$r" "$logf"; rc=$?
+  t_expect_rc 0 "$rc" "opt-in autofix runs with mixed staging"
+  [ "$working_before" = "$(git -C "$r" hash-object src/lib.rs)" ] \
+    && t_ok "autofix preserves partially staged working bytes" \
+    || t_fail "autofix changed partially staged working bytes"
+  [ "$staged_before" = "$(git -C "$r" rev-parse :src/lib.rs)" ] \
+    && t_ok "autofix preserves partially staged index bytes" \
+    || t_fail "autofix changed partially staged index bytes"
+  [ "$assumed_before" = "$(git -C "$r" hash-object src/assumed.rs)" ] \
+    && t_ok "autofix preserves assume-unchanged working bytes" \
+    || t_fail "autofix changed assume-unchanged working bytes"
+  git -C "$r" cat-file blob :src/fully-staged.rs | grep -Fq '#[expect(' \
+    && t_ok "autofix still stages fixes in fully staged files" \
+    || t_fail "autofix did not stage the fully staged fix"
+  rm -f "$logf"; gg_rmrepo "$r"
+
   # --- astgrep_panics is INDEPENDENT of astgrep ---
   # A repo holding a hard no-unwrap line should not be forced to also block on
   # every other style rule.

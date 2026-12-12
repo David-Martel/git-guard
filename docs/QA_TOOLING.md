@@ -57,6 +57,58 @@ QA semantics (including intentional git-guard QA disabling), and this change doe
 not enable or rewrite them. Post-commit identity and Agent trailer handling stay
 separate from software QA provider selection.
 
+### Partial-staging warning
+
+The [pre-commit hook](../hooks/pre-commit) compares Git's complete path
+lines byte-for-byte in one pass and prints the overlapping paths in staged
+order. Git quotes embedded newlines. Spaces and shell metacharacters stay on
+their original path line. The advisory stays quiet if a diff is empty or the
+diff or comparison fails.
+
+The `t_case_gate_controls` [partial-staging cases](../tests/28-gate-controls.t.sh)
+check the exact warning path, disjoint edits, empty diffs and partial output
+from a failed diff or comparison. The changed selector is **UNREVIEWED**
+pending independent review. SHA-256 of the test file is
+`677c26dbd1d59f763549ff8fa17cce3a894cfca5aa636c75ddb7fff23b3977df`.
+SHA-256 of the hook is
+`8f82d6d3c7732b9db572cf4562ea6d374e7aa431a4cde9412a58593296e04aad`.
+
+### Pushed-range history traversal
+
+The [pre-push hook](../hooks/pre-push) reads up to 501 commits in the
+destination-relative range. Through 500 commits it uses that list directly.
+For a larger range it counts all new commits for the diagnostic and scans
+the same newest 500. A failed traversal blocks the push before scanning.
+The range excludes tracking refs when a matching fetch URL and an unambiguous
+standard fetch namespace establish the destination's history. The known forge
+allowlist permits cross-transport, `.git` suffix, and trailing slash variants.
+Other web endpoints retain the literal path. Their authenticated URLs require an
+exact string match. Nested remote names with overlapping tracking namespaces and
+custom fetch refspecs fall back to the destination's reported old values. For a
+new ref without verified tracking history, the warning explains the fallback and
+gives the commit count. It omits the URL because URLs can contain credentials.
+See [FLEET_ROLLOUT.md §5](FLEET_ROLLOUT.md#5-what-pre-push-re-checks).
+
+The [range controls](../tests/40-prepush-content-and-bare.t.sh) exercise
+empty, below-cap, exact-cap, and larger ranges and failures in either
+traversal. Independent review is pending. The control file SHA-256 is
+`43b3abe48ba0aed0a59675b84ab377b9c11e2cb86a03d570de97a2af2223b0b3`.
+The [destination controls](../tests/45-prepush-scan-scope.t.sh) run the hook
+with a recording scanner. They check that a push by URL and a pushurl twin scan
+only the new commit on allowlisted single-namespace forges (`github.com`,
+`gitlab.com`, `bitbucket.org`), unauthenticated web URLs with equivalent host
+and scheme spelling, and empty-authority `file:///abs` local paths. Look-alike
+URLs, percent-encoded spellings, and ambiguous tracking namespaces exercise the
+fallback in local fixtures. Identical percent-bearing URLs still use tracked
+history. The recording scanner checks the commit identities in both cases.
+The suite also checks the unknown-destination warning and the refusal of local
+pushes containing the existing synthetic secret fixture. Independent review is
+pending for the changed controls.
+The control file SHA-256 is
+`383ce625d94d8b5ea4577fb8d19a195fa2a43ff16881a0a1fb9459eabdebfe4a`.
+The hook SHA-256 is
+`71484410b9412390ddd3afb86e69d2afbb08b1e1e95a92836a30b5ef5d541052`.
+
 ### Bypass / escape hatches (documented, not accidental)
 - `LEFTHOOK=0 git commit …` — short-circuits the stub BEFORE the git-guard block
   (so it skips secret-scan AND QA). Conscious bypass.
@@ -87,6 +139,8 @@ branch. "Unset" means the default behaviour applies.
 | `GIT_GUARD_PREPUSH_CACHE_SALT` | `hooks/common/prepush_cache.sh` | Any extra input the repo's gate depends on (a toolchain version, a lockfile hash); a different value never reuses a pass recorded under another. See §11a. |
 | `GIT_GUARD_HYGIENE` | `hooks/common/hygiene.sh` (via `pre-push`, `post-checkout`) | Backlog-limit mode for this invocation: `off`, `warn` or `enforce`. Beats `git config hygiene.mode`; an unknown value means `warn`. See §12. |
 | `GIT_GUARD_HYGIENE_GH` | `hooks/common/hygiene.sh` | `gh` executable for the open-PR count (tests stub it). |
+| `GIT_GUARD_IDENTITY_WORKER_BIN` | `hooks/common/identity.sh`, `install.sh` | Explicit path to a compiled `git-guard-identity-worker` Rust binary (`tools/git-guard-identity-worker`). Takes highest priority over auto-discovered release/installed binaries and fails closed (exit 3 at verify time; exit 2 in `install.sh` promotion gate) when missing, non-executable, or failing `--check-runtime`. |
+| `GIT_GUARD_IDENTITY_WORKER_MODE` | `hooks/common/identity.sh`, `install.sh` | Set to `python` to force the legacy `uv` + `hooks/common/identity_worker.py` path instead of a compiled Rust worker binary during both verification and `install.sh` promotion gating. |
 | `GIT_GUARD_TEST_PAUSE_AFTER_RESOLVE` | `hooks/pre-commit` | **Test-only** seam (seconds to sleep after the version resolve). Never set it in real use. |
 
 Declared repository providers run after the explicit downstream and executable
@@ -174,7 +228,7 @@ unchecked (WARN).
 | Check | Trigger (staged files) | Tool | Default | Notes |
 |---|---|---|---|---|
 | secret-scan | added lines (any file) | `secret_scan.sh` | **BLOCK** | MVC; added-lines-only |
-| nul-cleanup | always | bundled Rust inventory / physical shell scan | **BLOCK** | owned regular single-link zero-byte removal only; directories, symlinks and nonempty/ambiguous matches are preserved, and block only when tracked or staged; untracked/ignored content, unreadable subtrees and toolchain failures warn; a crashed candidate worker blocks only when a reserved path is tracked or staged; audit-only under Git Bash/MSYS/Cygwin; skipped for a `/` or `$HOME` work tree |
+| nul-cleanup | always | bundled Rust inventory / physical shell scan; Git-visible listing where audit-only | **BLOCK** | owned regular single-link zero-byte removal only; directories, symlinks and nonempty/ambiguous matches are preserved, and block only when tracked or staged; untracked/ignored content, unreadable subtrees and toolchain failures warn; a crashed candidate worker blocks only when a reserved path is tracked or staged; audit-only under Git Bash/MSYS/Cygwin; skipped for a `/` or `$HOME` work tree |
 | ast-grep trio | `*.rs` | `sg` (batched) | **BLOCK** | avoid-static-mut, no-glob-reexport, unsafe-with-panic |
 | ast-grep panic-set | `*.rs` | `sg` | **WARN** | unwrap/panic/unchecked…; `astgrep_panics=block` blocks unconditional panics, `strict` blocks the whole set |
 | ast-grep other | source files | `sg` | **WARN** | core/security/csharp/powershell rules |
@@ -224,6 +278,7 @@ no tool is required. The table shows where each reads its config.
 | shellcheck | `PATH` | none |
 | cargo | `PATH` | repo `rustfmt.toml` / `Cargo.toml` |
 | dotnet | `PATH` | repo `.editorconfig` |
+| clang-format | `PATH` | repo `.clang-format` (skips vendored trees when absent) |
 | Reserved-path inventory | bundled Rust source + `rustc` on Linux x64/ARM64; physical POSIX scan otherwise | external `NUKENUL_BIN` is never executed |
 
 A blocking mypy that fails shows its first 20 lines of output. When the only mypy
@@ -234,6 +289,20 @@ instead of a generic "mypy type errors." (tests/38-python-worktree-env.t.sh).
 
 Reserved-path hygiene traverses the full eligible metadata tree, not only a
 staged-file delta. Its availability and cost therefore depend on that tree.
+Where it is audit-only (Git Bash/MSYS/Cygwin) it lists the paths Git can see
+instead: tracked and staged paths plus untracked paths that are not ignored,
+narrowed by glob pathspecs to names that start like a reserved name. Only an
+indexed path can block, and every indexed path is in that listing, so the
+blocking result is the walk's (tests/46-reserved-path-visible.t.sh compares
+both). What the listing drops is warnings: about ignored or globally excluded
+paths and about empty reserved directories. Deletion platforms keep the walk,
+because removing zero-byte files from ignored output is part of their cleanup.
+A listing that fails, warns on stderr, or encounters an inaccessible directory
+or metadata error on a candidate path falls back to the walk with
+`WARN_VISIBLE_INVENTORY` (preserving fail-closed `--index-reserved` blocking);
+`GIT_GUARD_NUL_SCAN=walk` forces the walk. On dtm-p1gen9 the walk took about
+20 s per commit in a 339k-entry checkout (275k entries in ignored `logs/`);
+the listing took under a second.
 Reserved-name directories/symlinks and nonempty matches are preserved. They
 block only when the path is tracked or staged (`git ls-files -z` over the
 index, which honours a partial commit's `GIT_INDEX_FILE`); untracked and
@@ -253,6 +322,7 @@ Files OWNED by this subsystem (all under `~/.git-hooks/common/` unless noted):
 | File | Role |
 |---|---|
 | `qa_gate.sh` | the QA engine (language gating, config, ast-grep, checks) |
+| `fleet_policy.sh` | changed-line fleet policy gate (`policy.python_min_version`, `policy.retired_vigil_ref`) |
 | `qa-gate.conf` | GLOBAL DEFAULT config (block/warn/off per check) |
 | `qa-sgconfig.yml` | ast-grep root config → points at the validated rule cache |
 | `qa-rules/` | VALIDATED rule cache (auto-rebuilt; see §4) |
@@ -291,6 +361,14 @@ is checked with `sg scan --rule <f>` and only copied if it parses. The cache is
 rebuilt automatically when a source `.yml` is newer than the stamp
 `qa-rules/.built-from`, or when the stamp names a different source directory.
 First build costs ~15-30 s once; steady-state commits pay nothing for it.
+
+[`qa_astgrep_staged_ids`](../hooks/common/qa_gate.sh) reads source blobs from the
+index and scans them in one batch under their original relative paths. This
+keeps path-based rules and strict whole-file checks intact on partially staged
+files. A failed scan blocks with a diagnostic. The [panic-set regression
+tests](../tests/08-panic-set.t.sh) exercise both directions of a worktree/index
+disagreement. See the [test review](ASTGREP_STAGED_REVIEW.json) for the exact
+reviewed source and test hashes.
 
 ### Classification (which rule blocks)
 - **BLOCK trio** (by ruleId): `avoid-static-mut`, `no-glob-reexport`,
@@ -420,6 +498,9 @@ rust.fmt=warn   rust.clippy=off
 python.ruff_check=block   python.ruff_format=warn   python.mypy=warn   python.basedpyright=warn
 shell.shellcheck=block
 csharp.format=warn
+cpp.clang_format=warn
+policy.python_min_version=block  # reject newly added Python <=3.12 floors/pins
+policy.retired_vigil_ref=block   # reject newly added retired vigil-paradigm / renamed vigil-* URLs
 powershell.astgrep=warn   powershell.psscriptanalyzer=warn
 validate.json=block   validate.yaml=warn
 largefile=warn   largefile_kb=5120
@@ -463,9 +544,8 @@ astgrep_autofix=on
 > `avoid-println` rewrites `println!(…)` → `tracing::info!(…)` and re-stages it.
 > In a repo that does NOT depend on `tracing`, that silently produces a
 > NON-COMPILING commit. Only enable per-repo where the fixes are known-safe.
-> When on, auto-fixed files are re-staged ONLY if they were fully staged before
-> the fix (partially-staged files are warned, never auto-added — so an unstaged
-> hunk is never swallowed into the commit).
+> When enabled, the fixer works on fully staged files. Partially staged files
+> keep their working copy and index entry and still receive staged-content checks.
 
 ---
 
@@ -840,8 +920,14 @@ pair, which makes every git command fail.
 A tip that is not an ancestor is preserved before anything is removed: it is
 pinned to a temporary ref, bundled, verified with `git bundle verify`, a
 `.sha256` file is written beside the bundle, and only then is the temporary ref
-deleted. If any of those steps fails, nothing is removed. Every branch is
-deleted with an atomic compare-and-delete of the exact tip that was checked
+deleted. If any of those steps fails, nothing is removed. When Git reports
+shallow history or cannot establish whether the repository is shallow, drain
+keeps any tip that needs preservation and does not create or reuse a bundle.
+A bundle made in a shallow clone can pass local verification and still omit
+parents needed for restore. Use a complete clone for bundle-dependent cleanup.
+Dry-run inspection and cleanup of exact ancestors remain available.
+
+Every branch is deleted with an atomic compare-and-delete of the checked tip
 (`git update-ref -d <ref> <tip>`), never `git branch -d`, which deletes whatever
 the branch points at now. An ancestor of the base needs no bundle; squash-merged
 work is deleted only after its bundle exists. Because a same-tip checkout does
@@ -854,7 +940,15 @@ scan fails. Right before a worktree is removed, its HEAD, branch, status
 are read again, and it is kept if anything changed since inspection. A branch
 whose upstream is gone but whose commits are not on the base is bundled and
 kept for its owner. Removal uses plain
-`git worktree remove`, never force. Remote branches are left to GitHub's
+`git worktree remove`, never force. A nonzero removal exit stops that drain
+before any subsequent checkout or branch deletion. Git can remove the
+registration while checkout files still exist. The failure log shows both
+paths' presence, Git's error, the branch tip and the bundle path when present.
+Completed removals remain in the sync ledger. Inspect and reconcile the failed
+checkout before retrying. The `hygiene_partial_remove` selector in
+[`tests/29-hygiene.t.sh`](../tests/29-hygiene.t.sh) injects refusals before and
+after deregistration and restores the preserved checkout from its bundle and
+known base. Remote branches are left to GitHub's
 `delete_branch_on_merge`. Missing worktree registrations (`prunable`) are only
 reported, because the drive may simply be offline.
 
@@ -2118,6 +2212,21 @@ Author execution, not an independent review: on Linux (GNU timeout 9.1, uv conta
 the unfixed head failed both tests exactly as CI did (`deadline` missing;
 `verify_native_containment: not found`), and the fixed head passed all 10 worker
 tests. On Windows the worker suite passed with its one POSIX-only skip.
+
+### Standalone Rust identity worker (PR 1)
+
+[`tools/git-guard-identity-worker`](../tools/git-guard-identity-worker/README.md)
+ports [`identity_worker.py`](../hooks/common/identity_worker.py) into a
+zero-dependency standalone Rust binary while keeping `identity_worker.py` and
+`tests/test_identity_worker.py` intact for side-by-side differential parity.
+[`tests/48-identity-worker-rust.t.sh`](../tests/48-identity-worker-rust.t.sh)
+(`t_case_identity_worker_rust`, registered in [`tests/run.sh`](../tests/run.sh))
+checks formatting (when `rustfmt` is present), runs `cargo test --locked`,
+verifies differential parity against `identity_worker.py` (`--check-runtime`,
+stdout/stderr capture, exit code propagation, 124 timeout, 125 >1 MiB cap, and
+exit 2 CLI validation), and exercises real `hooks/common/identity.sh verify`
+via `GIT_GUARD_IDENTITY_WORKER_BIN` with `uv`/`python` tripwire shims and a
+missing-binary fail-closed control.
 
 ## Workflow fork guards (category 37)
 

@@ -61,6 +61,7 @@ export CLAUDECODE='' CLAUDE_CODE_ENTRYPOINT='' CODEX_THREAD_ID='' GIT_GUARD_AGEN
 # so the hooks see their defaults. (KEY_n/VALUE_n are inert without COUNT.)
 unset GIT_CONFIG_COUNT
 export GIT_GUARD_IDENTITY='' GIT_GUARD_ALLOWED_SIGNERS='' GIT_GUARD_IDENTITY_KEYDIR='' GIT_GUARD_HOST=''
+export GIT_GUARD_IDENTITY_WORKER_BIN='' GIT_GUARD_IDENTITY_WORKER_MODE=''
 
 # Per-suite temp root, cleaned on exit (covers any repo a case forgot to remove).
 GG_T_TMPROOT="$(mktemp -d "${TMPDIR:-/tmp}/git-guard-tests.XXXXXX")"
@@ -112,6 +113,16 @@ export GIT_CEILING_DIRECTORIES
 # --- load helpers + every case file ---
 # shellcheck source=tests/lib.sh disable=SC1091
 . "$GG_TESTS_DIR/lib.sh"
+
+# Git Bash: make `ln -s` create real symlinks for the fixtures (#145). By
+# default MSYS deep-copies the target instead, so a link to a missing target
+# (the dangling sync.exclude and config fixtures) cannot be made at all and a
+# link to a directory becomes a copy. Only when this host can create one
+# (Developer Mode or the symlink privilege), so a host that cannot keeps
+# today's behaviour. Other MSYS options are kept; earlier winsymlinks modes
+# are replaced, as install.sh does.
+gg_native_symlinks
+
 for cf in "$GG_TESTS_DIR"/*.t.sh; do
   [ -f "$cf" ] || continue
   # shellcheck disable=SC1090
@@ -154,6 +165,7 @@ t_case_identity_cli
 t_case_identity_verify
 t_case_identity_hooks
 t_case_identity_worker
+t_case_identity_worker_rust
 t_case_native_no_interpreter
 t_case_native_staged_mandate
 t_case_secret_scan
@@ -176,6 +188,7 @@ t_case_doctor_timeout_prereq
 t_case_doctor_coverage
 t_case_prepush_content_and_bare
 t_case_prepush_delete_only
+t_case_prepush_scan_scope
 t_case_install_rotates_legacy_hooks
 t_case_precommit_provider_old_git
 t_case_lfs_prepush
@@ -183,9 +196,12 @@ t_case_fleet_versions
 t_case_reserved_path_safety
 t_case_reserved_path_inventory
 t_case_reserved_path_nested_scope
+t_case_reserved_path_visible
 t_case_preserve_exemption
 t_case_gate_controls
+t_case_qa_gate_process_count
 t_case_hygiene
+t_case_hygiene_partial_remove
 t_case_sync
 t_case_sync_remove
 t_case_windows_ssh_adapter
@@ -199,6 +215,7 @@ t_case_secret_scan_diff_parsing
 t_case_heredoc_pipe_window
 t_case_workflow_fork_guard
 t_case_prepush_cache
+t_case_fleet_policy
 "
 
 # --- ORPHAN GUARD: every defined case must be listed above -------------------

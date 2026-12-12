@@ -17,8 +17,10 @@
 
 # Run a hook copy against a fixture root. MSYSTEM forces audit-only mode on
 # every platform, so no fixture file is ever removed and runs are comparable.
+# Audit-only mode lists Git-visible paths instead of walking (tests/46);
+# GIT_GUARD_NUL_SCAN=walk keeps this category on the walk it protects.
 gg_scope_run() {
-  (cd "$2" && MSYSTEM=MINGW64 NUKENUL_MANDATORY=1 sh "$1" >"$3" 2>&1)
+  (cd "$2" && MSYSTEM=MINGW64 GIT_GUARD_NUL_SCAN=walk NUKENUL_MANDATORY=1 sh "$1" >"$3" 2>&1)
 }
 
 # Sorted diagnostics, minus the pre-pass notices (the only intended difference).
@@ -192,7 +194,7 @@ t_case_reserved_path_nested_scope() {
   else t_fail "an audit-only run removed a fixture file"; fi
 
   # Two physical walks (pre-pass + candidate scan) and no per-directory shell.
-  (cd "$r" && MSYSTEM=MINGW64 sh -x "$gg_scope_new" >"$gg_scope_tmp/trace.log" 2>&1)
+  (cd "$r" && MSYSTEM=MINGW64 GIT_GUARD_NUL_SCAN=walk sh -x "$gg_scope_new" >"$gg_scope_tmp/trace.log" 2>&1)
   gg_scope_walks="$(grep -cE '^\+ (/usr/bin/find|find) ' "$gg_scope_tmp/trace.log" || true)"
   t_expect_rc 2 "$gg_scope_walks" "exactly two find walks (scope pre-pass + candidate scan)"
   if grep -q '^+ nested_scope_mode=listed' "$gg_scope_tmp/trace.log" && ! grep -q WARN_SCOPE_FALLBACK "$gg_scope_tmp/trace.log"; then
@@ -233,10 +235,20 @@ t_case_reserved_path_nested_scope() {
   fi
 
   # Seeded random trees: batched and per-directory scans must agree exactly.
+  # A checked scope and candidate keep the comparison useful even when the
+  # host's awk sequence does not generate a visible scope or candidate.
   for gg_scope_seed in 7 2026; do
     gg_scope_rand="$gg_scope_tmp/random $gg_scope_seed"
-    mkdir -p "$gg_scope_rand"
-    (cd "$gg_scope_rand" && git init -q) || { t_fail "cannot initialise random fixture"; continue; }
+    gg_scope_control="$gg_scope_rand/known nested scope"
+    gg_scope_contained="$gg_scope_control/CON.txt"
+    gg_scope_candidate="$gg_scope_rand/NUL.txt"
+    if ! { mkdir -p "$gg_scope_control" &&
+      (cd "$gg_scope_rand" && git init -q) &&
+      printf 'gitdir: elsewhere\n' > "$gg_scope_control/.git" &&
+      : > "$gg_scope_contained" && : > "$gg_scope_candidate"; }; then
+      t_fail "cannot initialise seed $gg_scope_seed positive controls"
+      continue
+    fi
     gg_scope_random_tree "$gg_scope_rand" "$gg_scope_seed"
     gg_scope_run "$gg_scope_new" "$gg_scope_rand" "$gg_scope_new_log"; gg_scope_new_rc=$?
     gg_scope_run "$gg_scope_old" "$gg_scope_rand" "$gg_scope_old_log"; gg_scope_old_rc=$?
@@ -244,6 +256,9 @@ t_case_reserved_path_nested_scope() {
     gg_scope_cands=$(grep -c '^WOULD_REMOVE_ZERO_BYTE' "$gg_scope_new_log")
     if [ "$gg_scope_new_rc" = "$gg_scope_old_rc" ] && ! grep -q '^WARN_SCOPE_' "$gg_scope_new_log" &&
       [ "$(gg_scope_norm "$gg_scope_new_log")" = "$(gg_scope_norm "$gg_scope_old_log")" ] &&
+      grep -qxF "PRESERVED_SCOPE: $gg_scope_control" "$gg_scope_new_log" &&
+      grep -qxF "WOULD_REMOVE_ZERO_BYTE (audit-only on this platform): $gg_scope_candidate" "$gg_scope_new_log" &&
+      ! grep -qF "$gg_scope_contained" "$gg_scope_new_log" &&
       [ "$gg_scope_scopes" -gt 0 ] && [ "$gg_scope_cands" -gt 0 ]; then
       t_ok "seed $gg_scope_seed random tree: identical output ($gg_scope_scopes scopes, $gg_scope_cands candidates)"
     else
