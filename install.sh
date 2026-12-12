@@ -279,7 +279,7 @@ finish_windows_link_transaction() {
   WINDOWS_LINK_TRANSACTION=""
   trap - 0
   # Only these installer-created, non-recursive snapshots/markers are removed.
-  rm -f "$finished_transaction"/* && rmdir "$finished_transaction" \
+  rm -f "${finished_transaction:?}"/* && rmdir "$finished_transaction" \
     || echo "git-guard install: completed transaction snapshots retained at $finished_transaction." >&2
   return 0
 }
@@ -379,36 +379,92 @@ qa_verify_materialized_tree() {
     return 2
   fi
   rm -f /tmp/gg-verify-err.$$
-  # A candidate using bounded attestation must prove its runtime and actual OS
-  # containment before promotion. Old releases have no such prerequisite. A release
-  # with the native runner proves it on POSIX hosts (timeout stops a whole process
-  # tree, git-guard #118) and needs no Python there; Windows still proves the worker.
-  identity_native=0
-  if [ -f "$t/hooks/common/identity.sh" ] &&
-     grep -q 'gg_native_runner()' "$t/hooks/common/identity.sh"; then
-    case "$(uname -s 2>/dev/null || :)" in
-      MINGW*|MSYS*|CYGWIN*|Windows_NT) ;;
-      *) identity_native=1 ;;
-    esac
+  # A candidate using bounded attestation must prove the exact runtime and actual
+  # OS containment that hooks/common/identity.sh will select before promotion.
+  # Old releases have no such prerequisite. Selection mirrors identity.sh
+  # (gg_verify_rows + gg_resolve_rust_worker):
+  #   1. Explicit GIT_GUARD_IDENTITY_WORKER_BIN (when mode != python) -> Rust worker.
+  #   2. POSIX with gg_native_runner() -> verify_native_containment (no Python/uv).
+  #   3. Windows (or worker-only release):
+  #      a. Auto-discovered Rust worker (candidate release build, $HOME or
+  #         $USERPROFILE .local/share/git-guard/bin) when mode != python ->
+  #         validate THAT binary with --check-runtime (fail closed, no Python fallback).
+  #      b. Otherwise -> validate identity_worker.py via offline uv + Python.
+  identity_sh="$t/hooks/common/identity.sh"
+  identity_has_rust=0
+  identity_has_native=0
+  identity_is_windows=0
+  if [ -f "$identity_sh" ]; then
+    if grep -q 'gg_resolve_rust_worker()' "$identity_sh"; then identity_has_rust=1; fi
+    if grep -q 'gg_native_runner()' "$identity_sh"; then identity_has_native=1; fi
   fi
-  if [ "$identity_native" = 1 ]; then
+  case "$(uname -s 2>/dev/null || :)" in
+    MINGW*|MSYS*|CYGWIN*|Windows_NT) identity_is_windows=1 ;;
+  esac
+  if [ "$identity_has_rust" = 1 ] &&
+     [ -n "${GIT_GUARD_IDENTITY_WORKER_BIN:-}" ] &&
+     [ "${GIT_GUARD_IDENTITY_WORKER_MODE:-}" != "python" ]; then
+    if [ ! -f "$GIT_GUARD_IDENTITY_WORKER_BIN" ] || [ ! -x "$GIT_GUARD_IDENTITY_WORKER_BIN" ]; then
+      echo "git-guard install: VERIFY FAILED — GIT_GUARD_IDENTITY_WORKER_BIN '$GIT_GUARD_IDENTITY_WORKER_BIN' is missing or not executable; current is untouched." >&2
+      return 2
+    fi
+    if ! "$GIT_GUARD_IDENTITY_WORKER_BIN" --check-runtime; then
+      echo "git-guard install: VERIFY FAILED — selected Rust identity worker '$GIT_GUARD_IDENTITY_WORKER_BIN' failed --check-runtime; current is untouched." >&2
+      return 2
+    fi
+  elif [ "$identity_has_native" = 1 ] && [ "$identity_is_windows" = 0 ]; then
     if ! verify_native_containment; then
       echo 'git-guard install: VERIFY FAILED — timeout(1) with -k that stops a whole process tree is required for signature verification; current is untouched.' >&2
       return 2
     fi
-  elif [ -f "$t/hooks/common/identity.sh" ] &&
-     grep -q 'identity_worker.py' "$t/hooks/common/identity.sh"; then
-    identity_worker="$t/hooks/common/identity_worker.py"
-    if [ ! -f "$identity_worker" ] || ! command -v uv >/dev/null 2>&1; then
-      echo 'git-guard install: VERIFY FAILED — identity_worker.py, uv and existing Python are required; current is untouched.' >&2
-      return 2
+  elif [ -f "$identity_sh" ] &&
+       { [ "$identity_has_rust" = 1 ] || grep -q 'identity_worker.py' "$identity_sh"; }; then
+    identity_rust_worker=""
+    if [ "$identity_has_rust" = 1 ] && [ "${GIT_GUARD_IDENTITY_WORKER_MODE:-}" != "python" ]; then
+      identity_rust_name="git-guard-identity-worker"
+      if [ "$identity_is_windows" = 1 ]; then identity_rust_name="git-guard-identity-worker.exe"; fi
+      identity_rust_cand="$t/tools/git-guard-identity-worker/target/release/$identity_rust_name"
+      if [ -f "$identity_rust_cand" ] && [ -x "$identity_rust_cand" ]; then
+        identity_rust_worker="$identity_rust_cand"
+      fi
+      if [ -z "$identity_rust_worker" ] && [ -n "${HOME:-}" ]; then
+        identity_rust_cand="$HOME/.local/share/git-guard/bin/$identity_rust_name"
+        if [ -f "$identity_rust_cand" ] && [ -x "$identity_rust_cand" ]; then
+          identity_rust_worker="$identity_rust_cand"
+        fi
+      fi
+      if [ -z "$identity_rust_worker" ] && [ -n "${USERPROFILE:-}" ]; then
+        identity_up="$USERPROFILE"
+        if command -v cygpath >/dev/null 2>&1; then
+          identity_up="$(cygpath -u "$identity_up" 2>/dev/null || printf '%s' "$identity_up")"
+        fi
+        identity_rust_cand="$identity_up/.local/share/git-guard/bin/$identity_rust_name"
+        if [ -f "$identity_rust_cand" ] && [ -x "$identity_rust_cand" ]; then
+          identity_rust_worker="$identity_rust_cand"
+        fi
+      fi
     fi
-    if command -v cygpath >/dev/null 2>&1; then identity_worker="$(cygpath -aw "$identity_worker")"; fi
-    identity_python_request='>=3.10'
-    case "$(uname -s 2>/dev/null || :)" in Darwin) identity_python_request='>=3.13' ;; esac
-    if ! uv run --offline --no-project --no-config --no-python-downloads \
-         --python "$identity_python_request" python -I -S -B "$identity_worker" --check-runtime; then
-      echo 'git-guard install: VERIFY FAILED — offline signature containment runtime unavailable; current is untouched.' >&2
+    if [ -n "$identity_rust_worker" ]; then
+      if ! "$identity_rust_worker" --check-runtime; then
+        echo "git-guard install: VERIFY FAILED — selected Rust identity worker '$identity_rust_worker' failed --check-runtime; current is untouched." >&2
+        return 2
+      fi
+    elif grep -q 'identity_worker.py' "$identity_sh"; then
+      identity_worker="$t/hooks/common/identity_worker.py"
+      if [ ! -f "$identity_worker" ] || ! command -v uv >/dev/null 2>&1; then
+        echo 'git-guard install: VERIFY FAILED — identity_worker.py, uv and existing Python are required; current is untouched.' >&2
+        return 2
+      fi
+      if command -v cygpath >/dev/null 2>&1; then identity_worker="$(cygpath -aw "$identity_worker")"; fi
+      identity_python_request='>=3.10'
+      case "$(uname -s 2>/dev/null || :)" in Darwin) identity_python_request='>=3.13' ;; esac
+      if ! uv run --offline --no-project --no-config --no-python-downloads \
+           --python "$identity_python_request" python -I -S -B "$identity_worker" --check-runtime; then
+        echo 'git-guard install: VERIFY FAILED — offline signature containment runtime unavailable; current is untouched.' >&2
+        return 2
+      fi
+    else
+      echo 'git-guard install: VERIFY FAILED — no usable identity worker runtime found; current is untouched.' >&2
       return 2
     fi
   fi

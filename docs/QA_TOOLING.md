@@ -130,6 +130,7 @@ branch. "Unset" means the default behaviour applies.
 | `GIT_GUARD_ALLOW_MISSING_LEFTHOOK=1` | `hooks/pre-commit`, `hooks/pre-push` | Allows a repo that ships a lefthook config to commit/push while lefthook is not installed. Without it, that case BLOCKS, because otherwise every lefthook gate would be skipped silently. |
 | `GIT_GUARD_RULES_DIR` | `hooks/common/qa_gate.sh`, `bin/git-guard`, `bin/git-guard-run` | Overlay rules dir. It takes precedence over `rules_dir` in `qa-gate.conf` and over the bundled `rules-examples/` (see §4). |
 | `GIT_GUARD_RULE_CACHE` | `hooks/common/qa_gate.sh` | Validated ast-grep rule cache dir. The default is the machine-global `<hooks>/common/qa-rules`. Set it together with `GIT_GUARD_RULES_DIR` so a test or experiment cannot repoint the live cache (`tests/run.sh` does this). |
+| `GIT_GUARD_PRIVATE_VALUES_FILE` | `hooks/common/secret_scan.sh` (via `pre-commit`, `pre-push`) | Path of the per-host private-values denylist. Beats `git config gitGuard.privateValuesFile`, which beats `${XDG_CONFIG_HOME:-$HOME/.config}/git-guard/private-values`; empty means unset. A missing file skips the check; an unreadable one (including a directory or a dangling symlink) blocks. `tests/run.sh` pins it to a missing file so the host's real list never decides a test. See the README "Private values" section. |
 | `GIT_GUARD_VERSIONS_PYTHON` | `hooks/common/fleet_versions.sh` | Interpreter for the fleet version checker (default `python3`); see "Fleet version minimums". |
 | `GIT_GUARD_BACKEND`, `GIT_GUARD_IMAGE` | `bin/git-guard-run` | Force the `docker` / `wsl` / `native` backend, and set the Docker image tag (default `git-guard:local`). The README documents these. |
 | `GIT_GUARD_STORE` | `install.sh` | Version store root (default `~/.local/share/git-guard`). Same as `--store`. |
@@ -137,6 +138,8 @@ branch. "Unset" means the default behaviour applies.
 | `GIT_GUARD_PRECOMMIT_SUBMODULES` | `hooks/common/precommit-provider.sh` (via `pre-push`) | Submodule policy of the declared pre-commit pre-push route: `validate` (default) checks each gitlink recursively, `refuse` refuses any gitlink. Beats `git config gitGuard.precommitSubmodules`; any other value refuses. |
 | `GIT_GUARD_HYGIENE` | `hooks/common/hygiene.sh` (via `pre-push`, `post-checkout`) | Backlog-limit mode for this invocation: `off`, `warn` or `enforce`. Beats `git config hygiene.mode`; an unknown value means `warn`. See §12. |
 | `GIT_GUARD_HYGIENE_GH` | `hooks/common/hygiene.sh` | `gh` executable for the open-PR count (tests stub it). |
+| `GIT_GUARD_IDENTITY_WORKER_BIN` | `hooks/common/identity.sh`, `install.sh` | Explicit path to a compiled `git-guard-identity-worker` Rust binary (`tools/git-guard-identity-worker`). Takes highest priority over auto-discovered release/installed binaries and fails closed (exit 3 at verify time; exit 2 in `install.sh` promotion gate) when missing, non-executable, or failing `--check-runtime`. |
+| `GIT_GUARD_IDENTITY_WORKER_MODE` | `hooks/common/identity.sh`, `install.sh` | Set to `python` to force the legacy `uv` + `hooks/common/identity_worker.py` path instead of a compiled Rust worker binary during both verification and `install.sh` promotion gating. |
 | `GIT_GUARD_TEST_PAUSE_AFTER_RESOLVE` | `hooks/pre-commit` | **Test-only** seam (seconds to sleep after the version resolve). Never set it in real use. |
 
 Declared repository providers run after the explicit downstream and executable
@@ -224,6 +227,7 @@ unchecked (WARN).
 | Check | Trigger (staged files) | Tool | Default | Notes |
 |---|---|---|---|---|
 | secret-scan | added lines (any file) | `secret_scan.sh` | **BLOCK** | MVC; added-lines-only |
+| private values | added lines (any file), when the per-host denylist exists | `secret_scan.sh` (awk matcher) | **BLOCK** | exact host IPs/MACs/host-key fingerprints from a local `label<TAB>value` list; fixed-string, case-insensitive, whole-token; reports path:line and label, never the value; the allowlist pragma does not exempt; also runs over the pushed range at pre-push; README "Private values" |
 | nul-cleanup | always | bundled Rust inventory / physical shell scan; Git-visible listing where audit-only | **BLOCK** | owned regular single-link zero-byte removal only; directories, symlinks and nonempty/ambiguous matches are preserved, and block only when tracked or staged; untracked/ignored content, unreadable subtrees and toolchain failures warn; a crashed candidate worker blocks only when a reserved path is tracked or staged; audit-only under Git Bash/MSYS/Cygwin; skipped for a `/` or `$HOME` work tree |
 | ast-grep trio | `*.rs` | `sg` (batched) | **BLOCK** | avoid-static-mut, no-glob-reexport, unsafe-with-panic |
 | ast-grep panic-set | `*.rs` | `sg` | **WARN** | unwrap/panic/unchecked…; `astgrep_panics=block` blocks unconditional panics, `strict` blocks the whole set |
@@ -2156,6 +2160,21 @@ Author execution, not an independent review: on Linux (GNU timeout 9.1, uv conta
 the unfixed head failed both tests exactly as CI did (`deadline` missing;
 `verify_native_containment: not found`), and the fixed head passed all 10 worker
 tests. On Windows the worker suite passed with its one POSIX-only skip.
+
+### Standalone Rust identity worker (PR 1)
+
+[`tools/git-guard-identity-worker`](../tools/git-guard-identity-worker/README.md)
+ports [`identity_worker.py`](../hooks/common/identity_worker.py) into a
+zero-dependency standalone Rust binary while keeping `identity_worker.py` and
+`tests/test_identity_worker.py` intact for side-by-side differential parity.
+[`tests/48-identity-worker-rust.t.sh`](../tests/48-identity-worker-rust.t.sh)
+(`t_case_identity_worker_rust`, registered in [`tests/run.sh`](../tests/run.sh))
+checks formatting (when `rustfmt` is present), runs `cargo test --locked`,
+verifies differential parity against `identity_worker.py` (`--check-runtime`,
+stdout/stderr capture, exit code propagation, 124 timeout, 125 >1 MiB cap, and
+exit 2 CLI validation), and exercises real `hooks/common/identity.sh verify`
+via `GIT_GUARD_IDENTITY_WORKER_BIN` with `uv`/`python` tripwire shims and a
+missing-binary fail-closed control.
 
 ## Workflow fork guards (category 37)
 
