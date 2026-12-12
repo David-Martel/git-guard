@@ -611,11 +611,15 @@ git_guard_scrubbed() (
 
 # A provider started that way must find the same repository git-guard inspected.
 # Otherwise it would qualify another directory, or none, and the push would pass.
-git_guard_require_provider_repo() {
+git_guard_provider_repo_matches() {
   _gg_seen="$(git_guard_scrubbed git rev-parse --absolute-git-dir 2>/dev/null)" || _gg_seen=""
   _gg_want="$([ -n "$git_guard_git_dir" ] && cd "$git_guard_git_dir" 2>/dev/null && pwd -P)" || _gg_want=""
   _gg_got="$([ -n "$_gg_seen" ] && cd "$_gg_seen" 2>/dev/null && pwd -P)" || _gg_got=""
-  if [ -z "$_gg_want" ] || [ "$_gg_got" != "$_gg_want" ]; then
+  [ -n "$_gg_want" ] && [ "$_gg_got" = "$_gg_want" ]
+}
+
+git_guard_require_provider_repo() {
+  if ! git_guard_provider_repo_matches; then
     printf '%s\n' \
       "git-guard BLOCK: pre-push providers would not run against the repository being pushed." \
       "  repository: ${git_guard_git_dir:-<unresolved>}" \
@@ -627,7 +631,128 @@ git_guard_require_provider_repo() {
   fi
 }
 
-if [ -n "${GIT_GUARD_DOWNSTREAM_PRE_PUSH:-}" ]; then
+# Opt-in pass cache (common/prepush_cache.sh, docs/QA_TOOLING.md "Pre-push pass
+# cache"): a retried push of the same clean tree from this worktree may skip
+# the downstream gate below, and only that gate; every check above has already
+# run. The provider identity mirrors the dispatch below and is empty when no
+# gate would run or its file cannot be hashed, which disables the cache.
+# Hash raw bytes (--no-filters) so Git clean filters cannot collapse modified
+# provider files onto a previously cached hash.
+git_guard_hash_file() {
+  _gg_hf="$(git hash-object --no-filters -- "$1" 2>/dev/null)" || return 1
+  case "$_gg_hf" in ''|*[!0-9a-f]*) return 1 ;; esac
+  printf '%s' "$_gg_hf"
+}
+
+# Lefthook reads inputs that are not files in this tree: LEFTHOOK_* variables
+# (LEFTHOOK_CONFIG replaces the main config, LEFTHOOK_EXCLUDE drops commands)
+# and the `extends` files and `remotes` configs a config declares. A pass under
+# any of them says nothing about the gate without them (a passing
+# LEFTHOOK_CONFIG override was reused after the override was removed, skipping
+# a failing default gate), so such a push is not cached at all. Any provider may
+# start lefthook, so the variable check covers every provider. A value that
+# merely contains a line starting with LEFTHOOK also declines, which is safe.
+git_guard_lefthook_env_set() {
+  env 2>/dev/null | grep -q '^LEFTHOOK[A-Za-z0-9_]*='
+}
+
+# True when lefthook config file $1 declares `extends` or `remotes` (YAML,
+# JSON or TOML spelling), or cannot be read.
+git_guard_lefthook_config_external() {
+  grep -Eq '(^|[[:space:]{,])"?(extends|remotes)"?[[:space:]]*[:=]|^[[:space:]]*\[\[?(extends|remotes)[].]' "$1" 2>/dev/null
+  [ "$?" -ne 1 ]
+}
+
+# Command-scope Git config (`git -c`, `--config-env`, the GIT_CONFIG_COUNT /
+# KEY_n / VALUE_n pairs) and the alternate config-file variables reach every
+# provider: git_guard_scrubbed keeps GIT_CONFIG_PARAMETERS and
+# GIT_CONFIG_COUNT. Their exact values are part of the provider identity, so a
+# pass recorded under one setting never serves a push made under another.
+# Printed as one hash so no config value appears in a process argument list.
+git_guard_command_config_id() {
+  _gg_cc_n="${GIT_CONFIG_COUNT-}"
+  case "$_gg_cc_n" in ''|*[!0-9]*) [ -z "$_gg_cc_n" ] || return 1 ;; esac
+  _gg_cc_id="$({
+    printf 'parameters %s\n' "${GIT_CONFIG_PARAMETERS-<unset>}"
+    printf 'count %s\n' "${GIT_CONFIG_COUNT-<unset>}"
+    _gg_cc_i=0 _gg_cc_k='' _gg_cc_v=''
+    while [ "$_gg_cc_i" -lt "${_gg_cc_n:-0}" ]; do
+      eval "_gg_cc_k=\${GIT_CONFIG_KEY_$_gg_cc_i-<unset>}; _gg_cc_v=\${GIT_CONFIG_VALUE_$_gg_cc_i-<unset>}"
+      printf 'pair %s %s=%s\n' "$_gg_cc_i" "$_gg_cc_k" "$_gg_cc_v"
+      _gg_cc_i=$((_gg_cc_i + 1))
+    done
+    printf 'global %s\nsystem %s\nnosystem %s\nconfig %s\n' \
+      "${GIT_CONFIG_GLOBAL-<unset>}" "${GIT_CONFIG_SYSTEM-<unset>}" \
+      "${GIT_CONFIG_NOSYSTEM-<unset>}" "${GIT_CONFIG-<unset>}"
+  } | git hash-object --no-filters --stdin 2>/dev/null)" || return 1
+  case "$_gg_cc_id" in ''|*[!0-9a-f]*) return 1 ;; esac
+  printf '%s' "$_gg_cc_id"
+}
+
+git_guard_provider_id() {
+  ! git_guard_lefthook_env_set || return 1
+  _gg_pc_base="$(git_guard_provider_base_id)" || return 1
+  [ -n "$_gg_pc_base" ] || return 1
+  _gg_pc_cc="$(git_guard_command_config_id)" || return 1
+  printf '%s cmdcfg %s' "$_gg_pc_base" "$_gg_pc_cc"
+}
+
+git_guard_provider_base_id() {
+  if [ -n "${GIT_GUARD_DOWNSTREAM_PRE_PUSH:-}" ]; then
+    [ -f "$GIT_GUARD_DOWNSTREAM_PRE_PUSH" ] && [ -x "$GIT_GUARD_DOWNSTREAM_PRE_PUSH" ] || return 1
+    _gg_pc_h="$(git_guard_hash_file "$GIT_GUARD_DOWNSTREAM_PRE_PUSH")" || return 1
+    printf 'downstream %s %s' "$GIT_GUARD_DOWNSTREAM_PRE_PUSH" "$_gg_pc_h"
+  elif [ -n "$git_guard_repo_root" ] && [ -x "$git_guard_repo_root/.git-guard/pre-push.local" ]; then
+    [ -f "$git_guard_repo_root/.git-guard/pre-push.local" ] || return 1
+    _gg_pc_h="$(git_guard_hash_file "$git_guard_repo_root/.git-guard/pre-push.local")" || return 1
+    printf 'local %s' "$_gg_pc_h"
+  elif _gg_pc_cfg="$(git_guard_lefthook_config "$git_guard_repo_root")"; then
+    [ -f "$git_guard_repo_root/$_gg_pc_cfg" ] && command -v lefthook >/dev/null 2>&1 || return 1
+    _gg_pc_h="$(git_guard_hash_file "$git_guard_repo_root/$_gg_pc_cfg")" || return 1
+    ! git_guard_lefthook_config_external "$git_guard_repo_root/$_gg_pc_cfg" || return 1
+    _gg_pc_ver="$(lefthook version 2>/dev/null | head -n1)" || return 1
+    [ -n "$_gg_pc_ver" ] || return 1
+    _gg_pc_out="lefthook $_gg_pc_cfg $_gg_pc_h $_gg_pc_ver"
+    # Local overrides change the commands without changing the tree.
+    for _gg_pc_local in lefthook-local .lefthook-local .config/lefthook-local; do
+      for _gg_pc_ext in yml yaml json toml; do
+        if [ -f "$git_guard_repo_root/$_gg_pc_local.$_gg_pc_ext" ]; then
+          _gg_pc_lh="$(git_guard_hash_file "$git_guard_repo_root/$_gg_pc_local.$_gg_pc_ext")" || return 1
+          ! git_guard_lefthook_config_external "$git_guard_repo_root/$_gg_pc_local.$_gg_pc_ext" || return 1
+          _gg_pc_out="$_gg_pc_out $_gg_pc_local.$_gg_pc_ext=$_gg_pc_lh"
+        elif [ -e "$git_guard_repo_root/$_gg_pc_local.$_gg_pc_ext" ] || [ -L "$git_guard_repo_root/$_gg_pc_local.$_gg_pc_ext" ]; then
+          return 1
+        fi
+      done
+    done
+    printf '%s' "$_gg_pc_out"
+  else
+    return 1   # pre-commit or no provider: not cached
+  fi
+}
+git_guard_cache_provider=""
+git_guard_cache_key=""
+git_guard_cache_hit=0
+if [ -n "$git_guard_stdin" ] && [ -f "$git_guard_hook_dir/common/prepush_cache.sh" ] &&
+   sh "$git_guard_hook_dir/common/prepush_cache.sh" enabled &&
+   git_guard_cache_provider="$(git_guard_provider_id)" &&
+   [ -n "$git_guard_cache_provider" ] &&
+   git_guard_cache_key="$(sh "$git_guard_hook_dir/common/prepush_cache.sh" key "$git_guard_stdin" "$git_guard_cache_provider" "${1:-}" "${2:-}")" &&
+   [ -n "$git_guard_cache_key" ]; then
+  # Validate repo resolution before accepting a cached hit, matching every
+  # provider dispatch branch below.
+  git_guard_require_provider_repo
+  if sh "$git_guard_hook_dir/common/prepush_cache.sh" hit "$git_guard_cache_key"; then
+    git_guard_cache_hit=1
+  fi
+else
+  git_guard_cache_provider=""
+  git_guard_cache_key=""
+fi
+
+if [ "$git_guard_cache_hit" = 1 ]; then
+  :   # the cached-pass line was printed by prepush_cache.sh hit
+elif [ -n "${GIT_GUARD_DOWNSTREAM_PRE_PUSH:-}" ]; then
   if [ ! -f "${GIT_GUARD_DOWNSTREAM_PRE_PUSH}" ] || [ ! -x "${GIT_GUARD_DOWNSTREAM_PRE_PUSH}" ]; then
     printf '%s\n' \
       "git-guard BLOCK: GIT_GUARD_DOWNSTREAM_PRE_PUSH is set but is not a runnable file." \
@@ -675,6 +800,24 @@ elif { [ -e "$git_guard_repo_root/.pre-commit-config.yaml" ] || [ -L "$git_guard
      ! git_guard_lefthook_config "$git_guard_repo_root" >/dev/null 2>&1; then
   git_guard_require_provider_repo
   sh "$git_guard_hook_dir/common/precommit-provider.sh" pre-push "$@" || exit $?
+fi
+
+# Every failing branch above exits, so reaching here means the gate passed.
+# Revalidate eligibility and recompute the full cache key after the gate exits
+# so mid-gate changes to the worktree, index, HEAD, submodules, or provider
+# cannot record a pass under the pre-gate key.
+if [ -n "$git_guard_cache_key" ] && [ "$git_guard_cache_hit" = 0 ]; then
+  if sh "$git_guard_hook_dir/common/prepush_cache.sh" enabled &&
+     git_guard_provider_repo_matches &&
+     git_guard_cache_post_provider="$(git_guard_provider_id)" &&
+     [ -n "$git_guard_cache_post_provider" ] &&
+     [ "$git_guard_cache_post_provider" = "$git_guard_cache_provider" ] &&
+     git_guard_cache_post_key="$(sh "$git_guard_hook_dir/common/prepush_cache.sh" key "$git_guard_stdin" "$git_guard_cache_post_provider" "${1:-}" "${2:-}")" &&
+     [ "$git_guard_cache_post_key" = "$git_guard_cache_key" ]; then
+    sh "$git_guard_hook_dir/common/prepush_cache.sh" record "$git_guard_cache_post_key"
+  elif [ "${QA_DEBUG:-0}" = "1" ]; then
+    printf '%s\n' "git-guard pre-push: pass not cached: repository, submodule, or provider state changed during gate execution." >&2
+  fi
 fi
 
 git_guard_receipt

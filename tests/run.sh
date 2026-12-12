@@ -221,6 +221,7 @@ t_case_secret_scan_diff_parsing
 t_case_private_values
 t_case_heredoc_pipe_window
 t_case_workflow_fork_guard
+t_case_prepush_cache
 t_case_fleet_policy
 "
 
