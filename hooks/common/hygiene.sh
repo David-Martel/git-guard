@@ -458,8 +458,14 @@ hyg_stale() {
   if [ -n "$_base" ]; then
     git for-each-ref --merged "$_base" --format='%(refname:short)' refs/heads/ > "$HYG_TMP/merged" 2>/dev/null || :
   fi
-  awk -F '\t' -v co="$HYG_TMP/checked-out" -v mf="$HYG_TMP/merged" -v bname="$(hyg_base_name "$_base")" '
+  # Temp-file paths reach awk through ENVIRON, not -v: -v expands backslash
+  # escapes, and a native Windows mktemp returns C:/...\git-guard-hygiene.X,
+  # whose "\g" became "g" so getline read nothing and merged branches went
+  # uncounted (tests/44-hygiene-awk-paths.t.sh).
+  HYG_AWK_CO="$HYG_TMP/checked-out" HYG_AWK_MF="$HYG_TMP/merged" \
+  awk -F '\t' -v bname="$(hyg_base_name "$_base")" '
     BEGIN {
+      co = ENVIRON["HYG_AWK_CO"]; mf = ENVIRON["HYG_AWK_MF"]
       while ((getline l < co) > 0) skip[l] = 1
       while ((getline l < mf) > 0) merged[l] = 1
     }
@@ -1480,8 +1486,9 @@ hyg_sync_unfresh() {
       "$(git -C "$1" rev-parse -q --verify "$_ubf" 2>/dev/null)"
     # Config keys are branch.<name>.<var>; <name> may hold dots, <var> not.
     git -C "$1" config --get-regexp '^branch\..*\.(remote|merge)$' 2>/dev/null |
-      awk -v rt="$HYG_TMP/rtrefs" -v up="$HYG_TMP/ups" '
+      HYG_AWK_RT="$HYG_TMP/rtrefs" HYG_AWK_UP="$HYG_TMP/ups" awk '
         BEGIN {
+          rt = ENVIRON["HYG_AWK_RT"]; up = ENVIRON["HYG_AWK_UP"]
           while ((getline l < rt) > 0) { split(l, a, "\t"); sha[a[1]] = a[2] }
           while ((getline l < up) > 0) { split(l, a, "\t"); trk[a[1]] = a[2]; has[a[1]] = 1 }
         }
@@ -1499,8 +1506,8 @@ hyg_sync_unfresh() {
   while IFS= read -r _ulr; do
     hyg_sync_ls "$1" "$_ulr" "$3" || { printf 'cannot list remote %s to prove its refs fresh' "$_ulr"; return 0; }
   done < "$HYG_TMP/uremotes"
-  awk -F '\t' -v ls="$HYG_TMP/lsr" '
-    BEGIN { while ((getline l < ls) > 0) { split(l, a, "\t"); rs[a[1] SUBSEP a[3]] = a[2] } }
+  HYG_AWK_LS="$HYG_TMP/lsr" awk -F '\t' '
+    BEGIN { ls = ENVIRON["HYG_AWK_LS"]; while ((getline l < ls) > 0) { split(l, a, "\t"); rs[a[1] SUBSEP a[3]] = a[2] } }
     {
       r = rs[$1 SUBSEP $2]
       if (r != $4) {
