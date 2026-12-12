@@ -115,6 +115,12 @@ Delete the scratch repo afterwards. Never use a real credential for this.
   override: there is no worktree to run the repo's declared checks in. From a
   bare repo, `git worktree add <dir> <branch>` gives a worktree that shares its
   objects; push from there.
+- **One checkout per pushed commit.** When the repo's pre-push gate runs in the
+  working tree (`.git-guard/pre-push.local`, lefthook or the
+  pre-commit framework), push a changed ref from a checkout of its own commit.
+  Pushing another branch from here is refused with both commits named, because
+  the gate would qualify the checkout instead. `git worktree add <dir> <branch>`
+  gives that checkout without copying objects.
 - **Deleting remote refs** needs no worktree. A push whose every ref update is
   a deletion publishes nothing, so it passes from a bare repository or a clone
   without a checkout; the repo's own pre-push gate does not run for it.

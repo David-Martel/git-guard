@@ -369,8 +369,11 @@ t_case_identity_hooks() {
   git -C "$r" config commit.gpgsign true
   git -C "$r" config user.signingkey "$K/david"
   # Downstream pre-push records the ref list it receives (stdin replay control).
-  printf '#!/bin/sh\ncat > "%s/downstream-stdin"\n' "$lab" > "$r/.git-guard/pre-push.local"
-  chmod +x "$r/.git-guard/pre-push.local"
+  # It is the host's explicit downstream, not a repo .git-guard/pre-push.local:
+  # the pushes below publish branches that are not checked out, which pre-push
+  # refuses for a repo's worktree gates (tests/50-prepush-ref-binding.t.sh).
+  printf '#!/bin/sh\ncat > "%s/downstream-stdin"\n' "$lab" > "$lab/downstream-pre-push"
+  chmod +x "$lab/downstream-pre-push"
   # Identity env for an agent, exactly as a launcher would export it.
   GIT_GUARD_IDENTITY_KEYDIR="$K" sh "$GG_ROOT/hooks/common/identity.sh" env claude --host testhost --allowed-signers "$as" >"$lab/claude.env" 2>/dev/null
   n=0
@@ -443,6 +446,7 @@ t_case_identity_hooks() {
   t_assert "$?" "downstream commit-msg hook ran"
   rm -f "$r/.git-guard/commit-msg.local"; git -C "$r" reset -q
 
+  GIT_GUARD_DOWNSTREAM_PRE_PUSH="$lab/downstream-pre-push"; export GIT_GUARD_DOWNSTREAM_PRE_PUSH
   # pre-push: clean branch silent; mismatching branch warns (lands) or is
   # refused under enforce; the downstream hook still receives the ref list.
   remote="$lab/remote.git"; git init -q --bare "$remote"
@@ -532,5 +536,6 @@ t_case_identity_hooks() {
   gg_id_eq "G copilot copilot" "$(git -C "$r" log -1 --format='%G? %GS %(trailers:key=Agent,valueonly)' | tr -d '\n')" "landed copilot commit: %G?=G, %GS=copilot, Agent=copilot"
   git -C "$r" reset -q
 
+  unset GIT_GUARD_DOWNSTREAM_PRE_PUSH
   gg_rmrepo "$r"; rm -rf "$lab"
 }

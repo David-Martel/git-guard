@@ -142,6 +142,24 @@ branch. "Unset" means the default behaviour applies.
 | `GIT_GUARD_IDENTITY_WORKER_MODE` | `hooks/common/identity.sh`, `install.sh` | Set to `python` to force the legacy `uv` + `hooks/common/identity_worker.py` path instead of a compiled Rust worker binary during both verification and `install.sh` promotion gating. |
 | `GIT_GUARD_TEST_PAUSE_AFTER_RESOLVE` | `hooks/pre-commit` | **Test-only** seam (seconds to sleep after the version resolve). Never set it in real use. |
 
+**Pushed-ref binding.** A repo's `.git-guard/pre-push.local` and
+`lefthook run pre-push` run in the working tree, so they qualify the checkout,
+not the pushed commits. Before either runs, pre-push therefore refuses a push
+with a changed update whose commit is not `HEAD`, and names each such ref, its
+commit and the checked-out commit. The same refusal applies when the checkout
+configures no such gate but a pushed commit declares one
+(`.git-guard/pre-push.local` or a lefthook config at its root), since selecting
+the gate from the checkout would skip it. Deletions, refs the remote already
+holds at that commit, and tags of `HEAD` pass. A repo with no worktree gate is
+unaffected, and an allowed missing lefthook (`GIT_GUARD_ALLOW_MISSING_LEFTHOOK=1`
+without the binary) is not a gate. `GIT_GUARD_DOWNSTREAM_PRE_PUSH` is exempt: it
+is the host's explicit hook, replaces the repo's providers, receives the ref
+list, and must bind its own checks to the pushed commits. Push another branch
+from its own checkout: `git worktree add <dir> <branch>` shares this
+repository's objects. The pre-commit framework route enforces the same binding
+in `precommit-provider.sh` (below). Pinned by
+[`tests/50-prepush-ref-binding.t.sh`](../tests/50-prepush-ref-binding.t.sh).
+
 Declared repository providers run after the explicit downstream and executable
 `.git-guard/*.local` providers: a declared lefthook configuration keeps priority;
 otherwise `.pre-commit-config.yaml` (or `.yml`, when `.yaml` is absent) dispatches
