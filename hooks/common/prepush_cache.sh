@@ -25,6 +25,9 @@
 #   * the downstream provider is validated as runnable and its raw files hash
 #     cleanly (--no-filters), and repository resolution matches the pushed
 #     repository;
+#   * no LEFTHOOK_* variable is set and no lefthook config or lefthook-local
+#     file declares `extends` or `remotes`: those inputs live outside the tree,
+#     so such a push is never cached (hooks/pre-push git_guard_provider_id);
 #   * a record exists for the key, written only after the same gate exited 0
 #     and post-gate revalidation reproduced the exact same key, and is younger
 #     than gitGuard.prepushCacheTtlMinutes (default 1440).
@@ -34,7 +37,9 @@
 # name and URL, the exact ref transaction stream (local ref, local commit,
 # remote ref, previous remote tip), the provider identity (its kind plus
 # verified raw content hashes of the hook file or config, any lefthook-local
-# overrides and the lefthook version), the recursive submodule checkout state
+# overrides and the lefthook version, and a hash of the command-scope Git
+# config: GIT_CONFIG_PARAMETERS, the GIT_CONFIG_COUNT pairs and the
+# GIT_CONFIG_GLOBAL/SYSTEM/NOSYSTEM variables), the recursive submodule checkout state
 # (initialized vs uninitialized, each gitlink SHA and path, plus each
 # initialized submodule's raw tracked worktree content digest) and
 # GIT_GUARD_PREPUSH_CACHE_SALT, which a repo can set to anything else its gate

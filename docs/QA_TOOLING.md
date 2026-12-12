@@ -808,6 +808,13 @@ all of these hold:
   `.git-guard/pre-push.local` or lefthook (a `pre-commit` provider is never
   cached), its raw file bytes hash cleanly (`git hash-object --no-filters`),
   and repository resolution matches the pushed repository;
+- no `LEFTHOOK_*` variable is set (`LEFTHOOK_CONFIG` replaces the config,
+  `LEFTHOOK_EXCLUDE` drops commands) and neither the lefthook config nor a
+  `lefthook-local` file declares `extends` or `remotes`. Those inputs live
+  outside the tree, so the key cannot see them changing. A pass recorded under
+  a passing `LEFTHOOK_CONFIG` override was once reused after the override was
+  removed, which skipped the failing default gate; such a push is now never
+  cached;
 - the worktree is clean: no staged, unstaged, untracked, or submodule change
   (`--ignore-submodules=none`), and no `assume-unchanged` or `skip-worktree`
   index flags in the worktree or any initialized submodule (ignored files do
@@ -826,12 +833,16 @@ tracked source edits from `git status`), the worktree path, git-guard's
 `VERSION`, the remote name and URL, the exact ref transaction stream (local
 ref, local commit, remote ref, previous remote tip), the provider identity
 (its kind plus verified raw `--no-filters` content hashes of the hook file or
-lefthook config, any `lefthook-local` override and the lefthook version), the
-recursive submodule checkout state (initialized vs uninitialized, each gitlink
+lefthook config, any `lefthook-local` override and the lefthook version, plus
+a hash of the command-scope Git config every provider inherits:
+`GIT_CONFIG_PARAMETERS` from `git -c` and `--config-env`, the
+`GIT_CONFIG_COUNT` key/value pairs and the `GIT_CONFIG_GLOBAL`, `_SYSTEM` and
+`_NOSYSTEM` variables, so a pass under one setting never serves a push made
+under another), the recursive submodule checkout state (initialized vs uninitialized, each gitlink
 commit and path, plus each initialized submodule's raw tracked worktree content
 digest) and `GIT_GUARD_PREPUSH_CACHE_SALT`. Ignored files
-are invisible to the key, so a gate that reads build outputs or a toolchain
-should put their identity in the salt. Any change to the remote, target ref,
+are invisible to the key, so a gate that reads build outputs, a toolchain or
+other environment variables should put their identity in the salt. Any change to the remote, target ref,
 remote tip, commit SHA, provider readiness, or submodule state (including
 initializing or deinitializing a submodule) misses the cache and runs the gate.
 A failed gate is never recorded. A hit prints `git-guard pre-push: downstream

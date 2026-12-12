@@ -644,7 +644,60 @@ git_guard_hash_file() {
   printf '%s' "$_gg_hf"
 }
 
+# Lefthook reads inputs that are not files in this tree: LEFTHOOK_* variables
+# (LEFTHOOK_CONFIG replaces the main config, LEFTHOOK_EXCLUDE drops commands)
+# and the `extends` files and `remotes` configs a config declares. A pass under
+# any of them says nothing about the gate without them (a passing
+# LEFTHOOK_CONFIG override was reused after the override was removed, skipping
+# a failing default gate), so such a push is not cached at all. Any provider may
+# start lefthook, so the variable check covers every provider. A value that
+# merely contains a line starting with LEFTHOOK also declines, which is safe.
+git_guard_lefthook_env_set() {
+  env 2>/dev/null | grep -q '^LEFTHOOK[A-Za-z0-9_]*='
+}
+
+# True when lefthook config file $1 declares `extends` or `remotes` (YAML,
+# JSON or TOML spelling), or cannot be read.
+git_guard_lefthook_config_external() {
+  grep -Eq '(^|[[:space:]{,])"?(extends|remotes)"?[[:space:]]*[:=]|^[[:space:]]*\[\[?(extends|remotes)[].]' "$1" 2>/dev/null
+  [ "$?" -ne 1 ]
+}
+
+# Command-scope Git config (`git -c`, `--config-env`, the GIT_CONFIG_COUNT /
+# KEY_n / VALUE_n pairs) and the alternate config-file variables reach every
+# provider: git_guard_scrubbed keeps GIT_CONFIG_PARAMETERS and
+# GIT_CONFIG_COUNT. Their exact values are part of the provider identity, so a
+# pass recorded under one setting never serves a push made under another.
+# Printed as one hash so no config value appears in a process argument list.
+git_guard_command_config_id() {
+  _gg_cc_n="${GIT_CONFIG_COUNT-}"
+  case "$_gg_cc_n" in ''|*[!0-9]*) [ -z "$_gg_cc_n" ] || return 1 ;; esac
+  _gg_cc_id="$({
+    printf 'parameters %s\n' "${GIT_CONFIG_PARAMETERS-<unset>}"
+    printf 'count %s\n' "${GIT_CONFIG_COUNT-<unset>}"
+    _gg_cc_i=0 _gg_cc_k='' _gg_cc_v=''
+    while [ "$_gg_cc_i" -lt "${_gg_cc_n:-0}" ]; do
+      eval "_gg_cc_k=\${GIT_CONFIG_KEY_$_gg_cc_i-<unset>}; _gg_cc_v=\${GIT_CONFIG_VALUE_$_gg_cc_i-<unset>}"
+      printf 'pair %s %s=%s\n' "$_gg_cc_i" "$_gg_cc_k" "$_gg_cc_v"
+      _gg_cc_i=$((_gg_cc_i + 1))
+    done
+    printf 'global %s\nsystem %s\nnosystem %s\nconfig %s\n' \
+      "${GIT_CONFIG_GLOBAL-<unset>}" "${GIT_CONFIG_SYSTEM-<unset>}" \
+      "${GIT_CONFIG_NOSYSTEM-<unset>}" "${GIT_CONFIG-<unset>}"
+  } | git hash-object --no-filters --stdin 2>/dev/null)" || return 1
+  case "$_gg_cc_id" in ''|*[!0-9a-f]*) return 1 ;; esac
+  printf '%s' "$_gg_cc_id"
+}
+
 git_guard_provider_id() {
+  ! git_guard_lefthook_env_set || return 1
+  _gg_pc_base="$(git_guard_provider_base_id)" || return 1
+  [ -n "$_gg_pc_base" ] || return 1
+  _gg_pc_cc="$(git_guard_command_config_id)" || return 1
+  printf '%s cmdcfg %s' "$_gg_pc_base" "$_gg_pc_cc"
+}
+
+git_guard_provider_base_id() {
   if [ -n "${GIT_GUARD_DOWNSTREAM_PRE_PUSH:-}" ]; then
     [ -f "$GIT_GUARD_DOWNSTREAM_PRE_PUSH" ] && [ -x "$GIT_GUARD_DOWNSTREAM_PRE_PUSH" ] || return 1
     _gg_pc_h="$(git_guard_hash_file "$GIT_GUARD_DOWNSTREAM_PRE_PUSH")" || return 1
@@ -656,6 +709,7 @@ git_guard_provider_id() {
   elif _gg_pc_cfg="$(git_guard_lefthook_config "$git_guard_repo_root")"; then
     [ -f "$git_guard_repo_root/$_gg_pc_cfg" ] && command -v lefthook >/dev/null 2>&1 || return 1
     _gg_pc_h="$(git_guard_hash_file "$git_guard_repo_root/$_gg_pc_cfg")" || return 1
+    ! git_guard_lefthook_config_external "$git_guard_repo_root/$_gg_pc_cfg" || return 1
     _gg_pc_ver="$(lefthook version 2>/dev/null | head -n1)" || return 1
     [ -n "$_gg_pc_ver" ] || return 1
     _gg_pc_out="lefthook $_gg_pc_cfg $_gg_pc_h $_gg_pc_ver"
@@ -664,6 +718,7 @@ git_guard_provider_id() {
       for _gg_pc_ext in yml yaml json toml; do
         if [ -f "$git_guard_repo_root/$_gg_pc_local.$_gg_pc_ext" ]; then
           _gg_pc_lh="$(git_guard_hash_file "$git_guard_repo_root/$_gg_pc_local.$_gg_pc_ext")" || return 1
+          ! git_guard_lefthook_config_external "$git_guard_repo_root/$_gg_pc_local.$_gg_pc_ext" || return 1
           _gg_pc_out="$_gg_pc_out $_gg_pc_local.$_gg_pc_ext=$_gg_pc_lh"
         elif [ -e "$git_guard_repo_root/$_gg_pc_local.$_gg_pc_ext" ] || [ -L "$git_guard_repo_root/$_gg_pc_local.$_gg_pc_ext" ]; then
           return 1

@@ -9,7 +9,10 @@
 # Detects: a cache that is on by default, serves a failed gate, skips on a
 #   dirty worktree or dirty ignored submodule, reuses across different remotes,
 #   refs, remote tips or commits with the same tree, bypasses provider
-#   executability or repo-resolution checks, or tolerates hash failures.
+#   executability or repo-resolution checks, or tolerates hash failures; or
+#   reuses a pass across provider inputs outside the tree (a LEFTHOOK_CONFIG
+#   override, LEFTHOOK_EXCLUDE, lefthook `extends`, `git -c` or
+#   GIT_CONFIG_COUNT pairs), which let a failing default gate be skipped.
 # Needs: Git and local bare remotes; the default gate is a counting
 #   .git-guard/pre-push.local, ignored through .git/info/exclude so that editing
 #   it changes neither the tree nor the status.
@@ -31,6 +34,12 @@
 #     and initialized submodules), ref with a different tree, changed gate file,
 #     non-executable downstream provider, repo-resolution mismatch, and
 #     hash-object failure.
+#   * Outside inputs (t_ppc_outside_inputs): removing a passing LEFTHOOK_CONFIG
+#     override runs the failing default gate; a LEFTHOOK_* variable or an
+#     `extends` config is never cached; a pass under `git -c` or a
+#     GIT_CONFIG_COUNT pair does not serve a push without it, while the
+#     identical retry with the same setting still hits (positive controls for
+#     both the default gate and lefthook).
 # shellcheck shell=sh
 
 # t_ppc_repo — a repo whose ignored pre-push.local counts runs in "$lab/runs"
@@ -573,5 +582,121 @@ t_case_prepush_cache() {
   if grep -q "$skip_re" "$log"; then t_fail "lefthook override path: no cached-pass line after rename"; else t_ok "lefthook override path: no cached-pass line after rename"; fi
   rm -f "$r/lefthook-local.toml"
 
+  t_ppc_outside_inputs
   gg_rmrepo "$_subsrc"; gg_rmrepo "$r"; gg_rmrepo "$r.lab"
+}
+
+# t_ppc_outside_inputs — provider inputs that are not files in the tree.
+# Why: the codex review of da3c54a8 (P1) found that with real lefthook 2.2.2 a
+# pass recorded under a passing LEFTHOOK_CONFIG override was reused after the
+# override was removed, so the failing default gate never ran. LEFTHOOK_*
+# variables and `extends`/`remotes` configs therefore decline the cache, and
+# command-scope Git config (`git -c`, GIT_CONFIG_COUNT pairs) is bound into the
+# provider identity. Each negative below hits the cache without the fix. The
+# positive controls prove the cache is on and hits in this fixture, so every
+# miss is the fix and not a dead cache.
+t_ppc_outside_inputs() {
+  r2="$(t_ppc_repo)" || { t_fail "outside inputs: fixture could not be created"; return 1; }
+  log2="$r2.lab/push.log"
+  git -C "$r2" config gitGuard.prepushCache true
+
+  # Positive control: an identical retry with no outside input hits.
+  t_ppc_reject_remote "$r2.lab/remote.git" on
+  t_ppc_push "$r2" "$log2" HEAD:refs/heads/oi1
+  t_ppc_reject_remote "$r2.lab/remote.git" off
+  t_ppc_push "$r2" "$log2" HEAD:refs/heads/oi1; rc=$?
+  t_expect_rc 0 "$rc" "outside inputs: positive control retry passes"
+  grep -q "$skip_re" "$log2"; t_assert $? "outside inputs: positive control retry hits the cache"
+  t_ppc_runs_is "$r2" 1 "outside inputs: positive control ran the gate once"
+
+  # A pass under `git -c` must not serve the same push without it.
+  t_ppc_reject_remote "$r2.lab/remote.git" on
+  ( cd "$r2" && git -c gg.test.probe=1 push -q origin HEAD:refs/heads/oi2 ) >"$log2" 2>&1
+  t_ppc_reject_remote "$r2.lab/remote.git" off
+  t_ppc_push "$r2" "$log2" HEAD:refs/heads/oi2; rc=$?
+  t_expect_rc 0 "$rc" "git -c: retry without the setting passes"
+  t_ppc_runs_is "$r2" 3 "git -c: a pass under git -c does not serve a push without it"
+  if grep -q "$skip_re" "$log2"; then t_fail "git -c: no cached-pass line once the setting is gone"; else t_ok "git -c: no cached-pass line once the setting is gone"; fi
+
+  # The setting is bound, not declined: the identical retry with it hits.
+  t_ppc_reject_remote "$r2.lab/remote.git" on
+  ( cd "$r2" && git -c gg.test.probe=1 push -q origin HEAD:refs/heads/oi3 ) >"$log2" 2>&1
+  t_ppc_reject_remote "$r2.lab/remote.git" off
+  ( cd "$r2" && git -c gg.test.probe=1 push -q origin HEAD:refs/heads/oi3 ) >"$log2" 2>&1; rc=$?
+  t_expect_rc 0 "$rc" "git -c: identical retry with the setting passes"
+  grep -q "$skip_re" "$log2"; t_assert $? "git -c: identical retry with the same setting hits the cache"
+  t_ppc_runs_is "$r2" 4 "git -c: identical retry with the same setting skipped the gate"
+
+  # GIT_CONFIG_COUNT pairs are command scope too.
+  t_ppc_reject_remote "$r2.lab/remote.git" on
+  ( cd "$r2" && GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=gg.test.probe GIT_CONFIG_VALUE_0=2 git push -q origin HEAD:refs/heads/oi4 ) >"$log2" 2>&1
+  t_ppc_reject_remote "$r2.lab/remote.git" off
+  t_ppc_push "$r2" "$log2" HEAD:refs/heads/oi4; rc=$?
+  t_expect_rc 0 "$rc" "GIT_CONFIG_COUNT: retry without the pair passes"
+  t_ppc_runs_is "$r2" 6 "GIT_CONFIG_COUNT: a pass under a config pair does not serve a push without it"
+
+  # Lefthook provider: a fake that honors LEFTHOOK_CONFIG and fails any config
+  # carrying the FAILGATE marker, as real lefthook would fail its command.
+  _lh2="$r2.lab/lhbin"
+  mkdir -p "$_lh2"
+  printf '#!/bin/sh\nif [ "$1" = "version" ]; then echo "1.99.0"; exit 0; fi\necho run >> "%s/runs"\nif grep -q FAILGATE "${LEFTHOOK_CONFIG:-lefthook.yml}"; then echo "lefthook gate FAILED" >&2; exit 9; fi\nexit 0\n' \
+    "$r2.lab" > "$_lh2/lefthook"
+  chmod +x "$_lh2/lefthook"
+  rm -f "$r2/.git-guard/pre-push.local"
+  ( cd "$r2" && printf 'pre-push:\n  commands:\n    gate:\n      run: "false" # FAILGATE\n' > lefthook.yml &&
+    git add lefthook.yml && git -c core.hooksPath=/dev/null commit -q -m "failing default lefthook gate" ) || t_fail "outside inputs: failing lefthook.yml commit"
+  printf 'pre-push:\n  commands:\n    gate:\n      run: "true"\n' > "$r2.lab/override.yml"
+
+  # The reported bypass: pass under the override, then remove it.
+  t_ppc_reject_remote "$r2.lab/remote.git" on
+  ( cd "$r2" && PATH="$_lh2:$PATH" GIT_GUARD_DOWNSTREAM_PRE_PUSH="" LEFTHOOK_CONFIG="$r2.lab/override.yml" git push -q origin HEAD:refs/heads/lh1 ) >"$log2" 2>&1
+  t_ppc_runs_is "$r2" 7 "LEFTHOOK_CONFIG: the override gate ran and passed"
+  t_ppc_reject_remote "$r2.lab/remote.git" off
+  ( cd "$r2" && PATH="$_lh2:$PATH" GIT_GUARD_DOWNSTREAM_PRE_PUSH="" git push -q origin HEAD:refs/heads/lh1 ) >"$log2" 2>&1; rc=$?
+  if [ "$rc" -ne 0 ]; then t_ok "LEFTHOOK_CONFIG: removing a passing override runs the failing default gate (rc=$rc)"; else t_fail "LEFTHOOK_CONFIG: removing a passing override runs the failing default gate (rc=$rc)"; fi
+  if grep -q "$skip_re" "$log2"; then t_fail "LEFTHOOK_CONFIG: no cached-pass line once the override is gone"; else t_ok "LEFTHOOK_CONFIG: no cached-pass line once the override is gone"; fi
+  t_ppc_runs_is "$r2" 8 "LEFTHOOK_CONFIG: the default gate ran"
+
+  # A passing default config for the remaining lefthook cases.
+  ( cd "$r2" && printf 'pre-push:\n  commands:\n    gate:\n      run: "true"\n' > lefthook.yml &&
+    git add lefthook.yml && git -c core.hooksPath=/dev/null commit -q -m "passing default lefthook gate" ) || t_fail "outside inputs: passing lefthook.yml commit"
+
+  # Lefthook positive control: with no LEFTHOOK_* variable the retry hits.
+  t_ppc_reject_remote "$r2.lab/remote.git" on
+  ( cd "$r2" && PATH="$_lh2:$PATH" GIT_GUARD_DOWNSTREAM_PRE_PUSH="" git push -q origin HEAD:refs/heads/lh2 ) >"$log2" 2>&1
+  t_ppc_reject_remote "$r2.lab/remote.git" off
+  ( cd "$r2" && PATH="$_lh2:$PATH" GIT_GUARD_DOWNSTREAM_PRE_PUSH="" git push -q origin HEAD:refs/heads/lh2 ) >"$log2" 2>&1; rc=$?
+  t_expect_rc 0 "$rc" "lefthook positive control: retry passes"
+  grep -q "$skip_re" "$log2"; t_assert $? "lefthook positive control: retry hits the cache"
+  t_ppc_runs_is "$r2" 9 "lefthook positive control: the gate ran once"
+
+  # LEFTHOOK_EXCLUDE drops commands: a pass under it must not serve without it.
+  t_ppc_reject_remote "$r2.lab/remote.git" on
+  ( cd "$r2" && PATH="$_lh2:$PATH" GIT_GUARD_DOWNSTREAM_PRE_PUSH="" LEFTHOOK_EXCLUDE=gate git push -q origin HEAD:refs/heads/lh3 ) >"$log2" 2>&1
+  t_ppc_reject_remote "$r2.lab/remote.git" off
+  ( cd "$r2" && PATH="$_lh2:$PATH" GIT_GUARD_DOWNSTREAM_PRE_PUSH="" git push -q origin HEAD:refs/heads/lh3 ) >"$log2" 2>&1; rc=$?
+  t_expect_rc 0 "$rc" "LEFTHOOK_EXCLUDE: retry without it passes"
+  t_ppc_runs_is "$r2" 11 "LEFTHOOK_EXCLUDE: a pass under it does not serve a push without it"
+
+  # Declined, not bound: even the identical retry under the override runs.
+  t_ppc_reject_remote "$r2.lab/remote.git" on
+  ( cd "$r2" && PATH="$_lh2:$PATH" GIT_GUARD_DOWNSTREAM_PRE_PUSH="" LEFTHOOK_CONFIG="$r2.lab/override.yml" git push -q origin HEAD:refs/heads/lh4 ) >"$log2" 2>&1
+  t_ppc_reject_remote "$r2.lab/remote.git" off
+  ( cd "$r2" && PATH="$_lh2:$PATH" GIT_GUARD_DOWNSTREAM_PRE_PUSH="" LEFTHOOK_CONFIG="$r2.lab/override.yml" git push -q origin HEAD:refs/heads/lh4 ) >"$log2" 2>&1; rc=$?
+  t_expect_rc 0 "$rc" "LEFTHOOK_CONFIG: identical retry under the override passes"
+  t_ppc_runs_is "$r2" 13 "LEFTHOOK_CONFIG: a push under a LEFTHOOK_* variable is never cached"
+
+  # `extends` loads a file outside the tree whose edits the key cannot see.
+  printf 'pre-push:\n  commands:\n    extra:\n      run: "true"\n' > "$r2.lab/ext.yml"
+  ( cd "$r2" && printf 'extends:\n  - %s\npre-push:\n  commands:\n    gate:\n      run: "true"\n' "$r2.lab/ext.yml" > lefthook.yml &&
+    git add lefthook.yml && git -c core.hooksPath=/dev/null commit -q -m "lefthook extends" ) || t_fail "outside inputs: extends lefthook.yml commit"
+  t_ppc_reject_remote "$r2.lab/remote.git" on
+  ( cd "$r2" && PATH="$_lh2:$PATH" GIT_GUARD_DOWNSTREAM_PRE_PUSH="" git push -q origin HEAD:refs/heads/lh5 ) >"$log2" 2>&1
+  t_ppc_reject_remote "$r2.lab/remote.git" off
+  ( cd "$r2" && PATH="$_lh2:$PATH" GIT_GUARD_DOWNSTREAM_PRE_PUSH="" git push -q origin HEAD:refs/heads/lh5 ) >"$log2" 2>&1; rc=$?
+  t_expect_rc 0 "$rc" "extends: retry passes"
+  t_ppc_runs_is "$r2" 15 "extends: a config with extends is never cached"
+  if grep -q "$skip_re" "$log2"; then t_fail "extends: no cached-pass line"; else t_ok "extends: no cached-pass line"; fi
+
+  gg_rmrepo "$r2"; gg_rmrepo "$r2.lab"
 }
