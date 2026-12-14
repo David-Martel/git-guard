@@ -29,13 +29,14 @@ on:
 
 # A self-hosted runner serves ONE job at a time, so a superseded run does not just
 # waste minutes — it holds the only git-guard-local runner and blocks the run you
-# actually care about. Keep at most one in flight per ref. NOTE: this cancels an
+# actually care about. Keep at most one in flight per PR. NOTE: this cancels an
 # in-flight run (including a deliberate negative-control run) the moment a newer
-# commit lands on the same ref/PR — if you need a failing run's conclusion
+# commit lands on the same PR — if you need a failing run's conclusion
 # recorded, let it finish before pushing again.
+# Push runs are keyed by SHA and never cancelled: a merge must not cancel the previous main run, which turns the main gate red.
 concurrency:
-  group: qa-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  group: qa-${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   # ---------------------------------------------------------------------------

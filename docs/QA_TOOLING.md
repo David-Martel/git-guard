@@ -2250,3 +2250,24 @@ templates receive the same validation before job guards.
 The [hash-bound review register](WORKFLOW_FORK_GUARD_REVIEW.json) records the new
 selector groups, failing-first evidence and mutation results. This static test
 does not qualify a deployed runner, dispatch workflows or replace required CI.
+
+## Push runs are keyed by commit (category 51)
+
+Run `sh tests/run.sh workflow_push_concurrency` to exercise the
+[checker and its controls](../tests/51-workflow-push-concurrency.t.sh); it needs only `awk`, so it never skips.
+
+A workflow that runs on `push` to `main` must not let one main run cancel another. A `concurrency` group keyed by
+`github.ref` puts every main push in one group; with `cancel-in-progress: true` each merge cancels the previous main
+commit's run, whose required check then reads cancelled, so the merge autopilot's main-health breaker sees main as red
+and holds every pending PR. Even with a pull_request-only cancel, a newer pending run replaces an older pending one in
+the same group. The workflows therefore key the group by PR number or commit SHA and cancel only on pull requests:
+
+```yaml
+concurrency:
+  group: qa-${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+```
+
+Superseded PR runs still cancel, which matters because the self-hosted runner serves one job at a time. The category
+checks only the top-level `concurrency:` block of workflows that trigger on `push`, and each fixture control names the
+rule it breaks. Precedent: the PC-AI fix in David-Martel/PC-AI#585.
