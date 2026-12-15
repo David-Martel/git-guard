@@ -830,7 +830,8 @@ all of these hold:
   and repository resolution matches the pushed repository;
 - no `LEFTHOOK_*` variable is set (`LEFTHOOK_CONFIG` replaces the config,
   `LEFTHOOK_EXCLUDE` drops commands) and neither the lefthook config nor a
-  `lefthook-local` file declares `extends` or `remotes`. Those inputs live
+  `lefthook-local` file declares `extends` or `remotes` (a bare, double- or
+  single-quoted key, in YAML, JSON or TOML). Those inputs live
   outside the tree, so the key cannot see them changing. A pass recorded under
   a passing `LEFTHOOK_CONFIG` override was once reused after the override was
   removed, which skipped the failing default gate; such a push is now never

@@ -727,9 +727,12 @@ git_guard_lefthook_env_set() {
 }
 
 # True when lefthook config file $1 declares `extends` or `remotes` (YAML,
-# JSON or TOML spelling), or cannot be read.
+# JSON or TOML spelling, bare, double- or single-quoted), or cannot be read.
+# Lefthook accepts a single-quoted YAML key ('extends':); missing that spelling
+# let a stale pass be reused after the external gate changed (review of
+# a013305c). A false match only declines the cache, which is safe.
 git_guard_lefthook_config_external() {
-  grep -Eq '(^|[[:space:]{,])"?(extends|remotes)"?[[:space:]]*[:=]|^[[:space:]]*\[\[?(extends|remotes)[].]' "$1" 2>/dev/null
+  grep -Eq "(^|[[:space:]{,])[\"']?(extends|remotes)[\"']?[[:space:]]*[:=]|^[[:space:]]*\\[\\[?[\"']?(extends|remotes)[\"']?[].]" "$1" 2>/dev/null
   [ "$?" -ne 1 ]
 }
 

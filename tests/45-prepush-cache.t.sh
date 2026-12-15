@@ -709,5 +709,21 @@ t_ppc_outside_inputs() {
   t_ppc_runs_is "$r2" 15 "extends: a config with extends is never cached"
   if grep -q "$skip_re" "$log2"; then t_fail "extends: no cached-pass line"; else t_ok "extends: no cached-pass line"; fi
 
+  # Lefthook accepts single-quoted YAML keys. The review of a013305c reused a
+  # stale pass under 'extends': because the detector matched only bare and
+  # double-quoted keys. Each case below hits the cache without the fix.
+  for _oi_key in extends remotes; do
+    ( cd "$r2" && printf "'%s':\n  - %s\npre-push:\n  commands:\n    gate:\n      run: \"true\"\n" "$_oi_key" "$r2.lab/ext.yml" > lefthook.yml &&
+      git add lefthook.yml && git -c core.hooksPath=/dev/null commit -q -m "lefthook quoted $_oi_key" ) || t_fail "outside inputs: quoted $_oi_key lefthook.yml commit"
+    _oi_before="$(t_ppc_runs "$r2")"
+    t_ppc_reject_remote "$r2.lab/remote.git" on
+    ( cd "$r2" && PATH="$_lh2:$PATH" GIT_GUARD_DOWNSTREAM_PRE_PUSH="" git push -q origin "HEAD:refs/heads/lhq-$_oi_key" ) >"$log2" 2>&1
+    t_ppc_reject_remote "$r2.lab/remote.git" off
+    ( cd "$r2" && PATH="$_lh2:$PATH" GIT_GUARD_DOWNSTREAM_PRE_PUSH="" git push -q origin "HEAD:refs/heads/lhq-$_oi_key" ) >"$log2" 2>&1; rc=$?
+    t_expect_rc 0 "$rc" "'$_oi_key': retry passes"
+    t_ppc_runs_is "$r2" "$((_oi_before + 2))" "'$_oi_key': a config with a single-quoted $_oi_key key is never cached"
+    if grep -q "$skip_re" "$log2"; then t_fail "'$_oi_key': no cached-pass line"; else t_ok "'$_oi_key': no cached-pass line"; fi
+  done
+
   gg_rmrepo "$r2"; gg_rmrepo "$r2.lab"
 }
