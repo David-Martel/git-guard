@@ -38,6 +38,57 @@ function Get-WrapperStreamHash {
     finally { $algorithm.Dispose() }
 }
 
+function Initialize-WrapperFirstInstall {
+    if ($null -ne ('GitGuard.WrapperFirstInstall' -as [type])) { return }
+    Add-Type -TypeDefinition @'
+using System;
+using System.ComponentModel;
+using System.Runtime.InteropServices;
+using Microsoft.Win32.SafeHandles;
+
+namespace GitGuard
+{
+    public static class WrapperFirstInstall
+    {
+        private const uint GenericRead = 0x80000000;
+        private const uint GenericWrite = 0x40000000;
+        private const uint DeleteAccess = 0x00010000;
+        private const uint CreateNewDisposition = 1;
+        private const uint FileAttributeNormal = 0x80;
+        private const int FileDispositionInfo = 4;
+
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, ExactSpelling = true, SetLastError = true)]
+        private static extern SafeFileHandle CreateFileW(string path, uint desiredAccess, uint shareMode,
+            IntPtr securityAttributes, uint creationDisposition, uint flagsAndAttributes, IntPtr templateFile);
+
+        [DllImport("kernel32.dll", ExactSpelling = true, SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool SetFileInformationByHandle(SafeFileHandle handle, int informationClass,
+            ref byte disposition, uint dispositionSize);
+
+        public static SafeFileHandle CreateNew(string path)
+        {
+            // Exclusive sharing blocks writes and replacement while this handle is held.
+            var handle = CreateFileW(path, GenericRead | GenericWrite | DeleteAccess, 0, IntPtr.Zero,
+                CreateNewDisposition, FileAttributeNormal, IntPtr.Zero);
+            if (!handle.IsInvalid) return handle;
+            var error = Marshal.GetLastWin32Error();
+            handle.Dispose();
+            throw new Win32Exception(error, "Could not create wrapper file: " + path);
+        }
+
+        public static void MarkForDeletion(SafeFileHandle handle)
+        {
+            // FILE_DISPOSITION_INFO is a one-byte Windows BOOLEAN.
+            byte delete = 1;
+            if (!SetFileInformationByHandle(handle, FileDispositionInfo, ref delete, 1))
+                throw new Win32Exception(Marshal.GetLastWin32Error());
+        }
+    }
+}
+'@
+}
+
 function Receive-WrapperSyntaxOutput {
     param(
         [Parameter(Mandatory)][Threading.Tasks.Task[string]]$Stdout,
@@ -133,23 +184,40 @@ if ($present.Count -eq 0) {
     if ([Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($launcherBytes)) -ne $launcherHash) {
         throw 'Materialized launcher changed during first install; refusing.'
     }
-    $created = [Collections.Generic.List[string]]::new()
+    Initialize-WrapperFirstInstall
+    $handles = [Collections.Generic.List[Microsoft.Win32.SafeHandles.SafeFileHandle]]::new()
+    $streams = [Collections.Generic.List[IO.FileStream]]::new()
     try {
-        # JavaScript first: the launcher Git invokes appears only after its target exists.
+        # JavaScript first. Keep both handles exclusive until their bytes are verified.
         foreach ($write in @(@($targetJs, $sourceBytes, $sourceHash), @($targetCmd, $launcherBytes, $launcherHash))) {
-            $stream = [IO.File]::Open($write[0], [IO.FileMode]::CreateNew, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None)
-            $created.Add($write[0])
-            try {
-                $stream.Write($write[1], 0, $write[1].Length)
-                $stream.Flush($true)
-                $stream.Position = 0
-                if ((Get-WrapperStreamHash -Stream $stream) -ne $write[2]) { throw 'First-install readback failed.' }
-            } finally { $stream.Dispose() }
+            $handle = [GitGuard.WrapperFirstInstall]::CreateNew([IO.Path]::GetFullPath($write[0]))
+            $handles.Add($handle)
+            $stream = [IO.FileStream]::new($handle, [IO.FileAccess]::ReadWrite, 1)
+            $streams.Add($stream)
+            $stream.Write($write[1], 0, $write[1].Length)
+            $stream.Flush($true)
+            $stream.Position = 0
+            if ((Get-WrapperStreamHash -Stream $stream) -ne $write[2]) { throw 'First-install readback failed.' }
         }
     } catch {
-        # Remove only the files this run created; new files inherit the directory ACL.
-        foreach ($path in $created) { [IO.File]::Delete($path) }
+        $installFailure = $_.Exception
+        $rollbackErrors = [Collections.Generic.List[Exception]]::new()
+        foreach ($handle in $handles) {
+            try { [GitGuard.WrapperFirstInstall]::MarkForDeletion($handle) }
+            catch { $rollbackErrors.Add($_.Exception) }
+        }
+        if ($rollbackErrors.Count -ne 0) {
+            $rollbackErrors.Insert(0, $installFailure)
+            throw [AggregateException]::new('First install failed and owned-handle rollback was incomplete.', $rollbackErrors)
+        }
         throw
+    } finally {
+        try {
+            # Release JavaScript before the launcher. A buffer size of one disables buffering.
+            foreach ($stream in $streams) { $stream.Dispose() }
+        } finally {
+            foreach ($handle in $handles) { $handle.Dispose() }
+        }
     }
     return [pscustomobject]@{ Status = 'Installed'; Action = 'FirstInstall'; Commit = $commit; SHA256 = $sourceHash }
 }
