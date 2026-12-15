@@ -252,6 +252,36 @@ t_sync_body() {
     t_skip "off Linux: no cwd check, so neither would-ff nor the follow-up fast-forward can happen"
   fi
 
+  # Protects: the fast-forward updates the checkout to the exact compared tip.
+  # Detects: a concurrent fetch that retargets origin/main at merge entry.
+  # Needs: Linux /proc custody checks and a fixture origin with two descendant tips.
+  # Breadcrumb: hooks/common/hygiene.sh, hyg_sync_checkout.
+  if t_sync_can_ff; then
+    t_sync_fixture moved-upstream || t_fail "fixture moved upstream"
+    checked_tip="$(t_sync_advance)" || t_fail "create checked upstream tip"
+    newer_tip="$(t_sync_advance racing-tip)" || t_fail "create competing tip"
+    race_bin="$GG_T_TMPROOT/sync-race-bin"
+    mkdir -p "$race_bin" || t_fail "create fixture wrapper directory"
+    cat > "$race_bin/git" <<'SH'
+#!/bin/sh
+if [ "$1" = "-C" ] && [ "$2" = "$GG_SYNC_RACE_REPO" ] && [ "$3" = merge ]; then
+  "$GG_SYNC_RACE_REAL" -C "$2" update-ref refs/remotes/origin/main "$GG_SYNC_RACE_TIP" || exit 1
+fi
+exec "$GG_SYNC_RACE_REAL" "$@"
+SH
+    chmod +x "$race_bin/git" || t_fail "make fixture wrapper executable"
+    GG_SYNC_RACE_REAL="$(command -v git)" GG_SYNC_RACE_REPO="$SY_REPO" GG_SYNC_RACE_TIP="$newer_tip" \
+      PATH="$race_bin:$PATH" t_sync_run "$sylog" --no-drain
+    [ "$(git -C "$SY_REPO" rev-parse refs/remotes/origin/main)" = "$newer_tip" ] \
+      && t_ok "race fixture moves the tracking ref at merge entry" \
+      || t_fail "race fixture did not move the tracking ref"
+    [ "$(git -C "$SY_REPO" rev-parse HEAD)" = "$checked_tip" ] \
+      && t_ok "sync fast-forwards to the exact compared tip" \
+      || t_fail "sync fast-forward followed a moved tracking ref"
+  else
+    t_skip "off Linux: pinning regression needs the sync custody check"
+  fi
+
   # --- refusals (each on a fresh fixture that is behind) --------------------
   t_sync_fixture dirty && t_sync_advance >/dev/null && printf 'edit\n' >> "$SY_REPO/one.txt" &&
     t_sync_expect_skip "modified file" "dirty"

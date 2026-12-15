@@ -47,10 +47,36 @@
 # Both tiers honour the detect-secrets-compatible line pragma:
 #     ... # pragma: allowlist secret
 #
+#   PRIVATE VALUES -- A PER-HOST DENYLIST (owner directive 2026-12-10).
+#     Real home/fleet network values (host IPs, MACs, SSH host-key
+#     fingerprints) have no structural shape a regex could recognise: they look
+#     exactly like the documentation values a test is supposed to use. On
+#     2026-12-10 an agent committed a real gateway IP and MAC to a public repo
+#     as a test positive control, and neither tier could see it. So each host
+#     keeps a private list of the exact values, and an added line containing
+#     one blocks. The list is never in a repository:
+#         $GIT_GUARD_PRIVATE_VALUES_FILE, else
+#         git config gitGuard.privateValuesFile, else
+#         ${XDG_CONFIG_HOME:-$HOME/.config}/git-guard/private-values
+#     A missing file skips this check silently; one that exists but cannot be
+#     read blocks. Format: `label<TAB>value` per line (CRLF tolerated, `#`
+#     comments and blank lines ignored; a line without a TAB is a bare value
+#     labelled `private-values line N`). Matching is fixed-string,
+#     case-insensitive and whole-token: where a value starts or ends with a
+#     word character ([A-Za-z0-9_]) the diff text must not continue with
+#     another one, so 192.0.2.1 does not match inside 192.0.2.10. A MAC address
+#     listed as `aa:bb:...` or `aa-bb-...` matches both spellings. Generic
+#     well-known entries (::, ::1, 0.0.0.0, 127.0.0.1, broadcast, fe80::,
+#     fc00::, fd00::, with or without /len) are skipped with a warning.
+#     The pragma does NOT exempt a private value, and a hit reports file:line
+#     and the LABEL only -- never the value, because agent transcripts capture
+#     hook output. Values reach the matcher only by awk reading the file
+#     itself: never argv, the environment or a temp file.
+#
 # Scans ADDED lines only (git diff --cached -U0, '^+'), so pre-existing benign
 # matches across the ~48 account repos never start blocking.
 #
-# Exit 0 = clean (or nothing staged). Exit 1 = secret found, commit blocked.
+# Exit 0 = clean (or nothing staged). Exit 1 = secret/private value, blocked.
 # Invoke as a SUBPROCESS (./secret_scan.sh || exit 1) -- do not `.`-source it.
 #
 # Bypass (conscious, documented): `LEFTHOOK=0 git commit ...` / `GIT_GUARD=0`
@@ -425,7 +451,8 @@ else
   gg_scan_kept="Staged work is preserved."
 fi
 gg_scan_input=""
-trap '[ -z "$gg_scan_input" ] || rm -f "$gg_scan_input"' EXIT
+gg_pv_added=""
+trap '[ -z "$gg_scan_input" ] || rm -f "$gg_scan_input"; [ -z "$gg_pv_added" ] || rm -f "$gg_pv_added"' EXIT
 # A signal must end the scan, not resume it after the cleanup.
 trap 'exit 130' INT
 trap 'exit 143' TERM
@@ -442,6 +469,34 @@ printf '%s\n' "$added" > "$gg_scan_input" || {
 # nothing could not open the file and must not report a clean scan.
 gg_scan_read=0
 
+# --- private values: resolve the per-host denylist ---------------------------
+# Only when the list exists does the walk below record each added line (one
+# builtin printf to fd 3) for gg_pv_match after it. Without the list this costs
+# one `git config` and starts no matcher process, so the provider/contextual
+# checks run exactly as before.
+gg_pv_file="${GIT_GUARD_PRIVATE_VALUES_FILE:-}"
+[ -n "$gg_pv_file" ] || gg_pv_file="$(git config --path --get gitGuard.privateValuesFile 2>/dev/null || true)"
+if [ -z "$gg_pv_file" ]; then
+  if [ -n "${XDG_CONFIG_HOME:-}" ]; then gg_pv_file="$XDG_CONFIG_HOME/git-guard/private-values"
+  elif [ -n "${HOME:-}" ]; then gg_pv_file="$HOME/.config/git-guard/private-values"
+  fi
+fi
+# A symlink counts as present even when its target is missing (-e follows the
+# link): a dangling link must block as unreadable, not skip the check.
+if [ -n "$gg_pv_file" ] && { [ -e "$gg_pv_file" ] || [ -L "$gg_pv_file" ]; }; then
+  if [ ! -f "$gg_pv_file" ] || [ ! -r "$gg_pv_file" ]; then
+    printf '%s\n' "git-guard BLOCKED: the private-values file $gg_pv_file exists but cannot be read (a directory, a dangling symlink or no read permission), so the added lines cannot be checked against it. Fix it or move it aside. $gg_scan_kept" >&2
+    exit 1
+  fi
+  # Holds ADDED diff lines (repository content, never denylist values), as
+  # `commit<TAB>file<TAB>line<TAB>content`. mktemp makes it 0600, unpredictable.
+  gg_pv_added="$(mktemp "${TMPDIR:-/tmp}/git-guard-private-values.XXXXXX")" || {
+    gg_pv_added=""
+    printf '%s\n' "git-guard BLOCKED: the private-values check could not create a temporary file in ${TMPDIR:-/tmp}. $gg_scan_kept" >&2
+    exit 1
+  }
+fi
+
 cur_file=""
 new_lineno=0
 # In a hunk (after an "@@" line, until the next "diff --git") every line is file
@@ -453,6 +508,8 @@ hit_line=""
 hit_label=""
 cur_commit=""
 hit_commit=""
+# Added lines recorded for the private-values matcher; it checks it read them all.
+gg_pv_n=0
 
 # Read the unified diff line by line. We need POSIX-safe iteration that
 # preserves leading spaces, so use read -r with IFS unset.
@@ -484,6 +541,17 @@ while IFS= read -r diffline; do
       # An added content line (but not the +++ header).
       content="${diffline#+}"
       if [ -n "$cur_file" ]; then
+        # Every added line goes to the private-values matcher, independent of
+        # the trigger pre-filter below: a private value has no trigger word.
+        # A failed write (full or quota-limited temp filesystem) must block:
+        # the matcher would otherwise pass an incomplete spool.
+        if [ -n "$gg_pv_added" ]; then
+          printf '%s\t%s\t%s\t%s\n' "$cur_commit" "$cur_file" "$new_lineno" "$content" >&3 || {
+            printf '%s\n' "git-guard BLOCKED: the private-values check could not record added line ${cur_file}:${new_lineno} in its temporary file $gg_pv_added (is ${TMPDIR:-/tmp} full?), so the added lines cannot be checked. $gg_scan_kept" >&2
+            exit 1
+          }
+          gg_pv_n=$((gg_pv_n + 1))
+        fi
         # Cheap pure-shell pre-filter: only invoke the subprocess-heavy
         # scan_match on lines containing a trigger substring. On large commits
         # this avoids many grep spawns PER added line -- the Git-Bash hot-path
@@ -529,7 +597,7 @@ while IFS= read -r diffline; do
       esac
       ;;
   esac
-done < "$gg_scan_input"
+done < "$gg_scan_input" 3>"${gg_pv_added:-/dev/null}"
 if [ "$gg_scan_read" != 1 ]; then
   printf '%s\n' "git-guard BLOCKED: secret scan could not read the diff from its temporary file $gg_scan_input, so nothing was scanned. $gg_scan_kept" >&2
   exit 1
@@ -542,6 +610,117 @@ fi
 if [ -n "$hit_label" ]; then
   printf '%s\n' "git-guard BLOCKED: possible secret in ${hit_file}:${hit_line} (${hit_label}). Your changes are STAGED but UNCOMMITTED — do NOT 'git reset --hard' (it permanently destroys git-add'ed work). Remove the secret, use .env/secret store, re-stage, re-commit. If it is genuinely not a secret, tag the line '# pragma: allowlist secret'. Verify: git log -1 --pretty='%h %G? %s'" >&2
   exit 1
+fi
+
+# --- private values: match the recorded added lines -------------------------
+# One awk process. It reads the denylist itself (path via ENVIRON, not -v,
+# which would interpret backslashes in a Windows path), lowercases both sides,
+# and tries EVERY occurrence of a value in a line, so `192.0.2.100 192.0.2.10`
+# still finds the second. Output: `commit<TAB>file<TAB>line<TAB>label` per hit
+# line, never the value. Exit 2 when the list cannot be read, 3 when it read
+# fewer recorded lines than the walk wrote (a truncated spool).
+gg_pv_match() {
+  GG_PV_FILE="$gg_pv_file" GG_PV_LINES="$gg_pv_n" awk '
+    function word(c) { return c ~ /^[A-Za-z0-9_]$/ }
+    function trim(s) { sub(/^[ \t]+/, "", s); sub(/[ \t]+$/, "", s); return s }
+    function add(v, l) { nv++; val[nv] = v; lab[nv] = l }
+    # Six hex pairs joined by ":" or "-" (no interval expressions: mawk).
+    function mac(v,   i, c) {
+      if (length(v) != 17) return 0
+      for (i = 1; i <= 17; i++) {
+        c = substr(v, i, 1)
+        if (i % 3 == 0) { if (c != ":" && c != "-") return 0 }
+        else if (c !~ /^[0-9a-f]$/) return 0
+      }
+      return 1
+    }
+    # Well-known shared addresses and prefixes (unspecified, loopback,
+    # broadcast, IPv6 link-local and ULA), optionally with a /len. They name
+    # no host, and a bare one blocked a doc that only discussed the prefix
+    # (2026-12-10), so such an entry is skipped with a warning.
+    function generic(v,   b) {
+      b = v; sub(/\/[0-9]+$/, "", b)
+      return b == "::" || b == "::0" || b == "::1" || b == "0.0.0.0" || \
+        b == "127.0.0.1" || b == "255.255.255.255" || \
+        b == "fe80" || b == "fe80:" || b == "fe80::" || \
+        b == "fc00" || b == "fc00:" || b == "fc00::" || \
+        b == "fd00" || b == "fd00:" || b == "fd00::"
+    }
+    function hit(s, v,   L, off, p, b, e) {
+      L = length(v); off = 0
+      while ((p = index(substr(s, off + 1), v)) > 0) {
+        b = off + p; e = b + L - 1
+        if ((b == 1 || !word(substr(v, 1, 1)) || !word(substr(s, b - 1, 1))) &&
+            (e == length(s) || !word(substr(v, L, 1)) || !word(substr(s, e + 1, 1))))
+          return 1
+        off = b
+      }
+      return 0
+    }
+    BEGIN {
+      f = ENVIRON["GG_PV_FILE"]; nv = 0; n = 0
+      while ((rc = (getline raw < f)) > 0) {
+        n++
+        sub(/\r$/, "", raw)
+        if (raw ~ /^[ \t]*(#|$)/) continue
+        t = index(raw, "\t")
+        if (t > 0) { l = trim(substr(raw, 1, t - 1)); v = trim(substr(raw, t + 1)) }
+        else { l = ""; v = trim(raw) }
+        v = tolower(v)
+        if (v == "") continue
+        if (l == "") l = "private-values line " n
+        if (generic(v)) {
+          printf "git-guard WARN: private-values line %d (%s) is a generic well-known address or prefix, not a host value; ignored. List concrete host values only.\n", n, l > "/dev/stderr"
+          continue
+        }
+        add(v, l)
+        if (mac(v)) { a = v; gsub(/-/, ":", a); add(a, l); a = v; gsub(/:/, "-", a); add(a, l) }
+      }
+      if (rc < 0) { bad = 2; exit 2 }
+      close(f)
+    }
+    # Record: commit (empty for a staged scan) TAB file TAB line TAB content.
+    # Content is last, so a TAB inside it stays content.
+    {
+      rec = $0
+      t = index(rec, "\t"); c = substr(rec, 1, t - 1); rec = substr(rec, t + 1)
+      t = index(rec, "\t"); fn = substr(rec, 1, t - 1); rec = substr(rec, t + 1)
+      t = index(rec, "\t"); ln = substr(rec, 1, t - 1); s = tolower(substr(rec, t + 1))
+      for (i = 1; i <= nv; i++) {
+        if (!hit(s, val[i])) continue
+        hits++
+        if (hits <= 20)
+          printf "git-guard BLOCKED: private value in %s:%s (%s)%s\n", fn, ln, lab[i], \
+            (c == "" ? "." : " in commit " c ", which is being pushed.")
+        break
+      }
+    }
+    END {
+      if (bad) exit bad
+      if (hits > 20) printf "  ... and %d more line(s).\n", hits - 20
+      if (NR != ENVIRON["GG_PV_LINES"] + 0) exit 3
+    }
+  ' "$gg_pv_added"
+}
+if [ -n "$gg_pv_added" ]; then
+  if gg_pv_hits="$(gg_pv_match)"; then gg_pv_status=0; else gg_pv_status=$?; fi
+  if [ "$gg_pv_status" != 0 ]; then
+    case "$gg_pv_status" in
+      3) gg_pv_why="it read fewer added lines than were recorded in $gg_pv_added (truncated temporary file)" ;;
+      *) gg_pv_why="status $gg_pv_status reading $gg_pv_file" ;;
+    esac
+    printf '%s\n' "git-guard BLOCKED: the private-values check failed ($gg_pv_why), so the added lines were not checked against the list. $gg_scan_kept" >&2
+    exit 1
+  fi
+  if [ -n "$gg_pv_hits" ]; then
+    printf '%s\n' "$gg_pv_hits" >&2
+    if [ "$gg_scan_history" = 1 ]; then
+      printf '%s\n' "  These lines carry values listed in $gg_pv_file (real host IPs, MACs or host-key fingerprints). Nothing was pushed. Rewrite the commit(s) to read the value from local config and commit an example with documentation values instead (192.0.2.0/24, 00:00:5E:00:53:xx). The allowlist pragma does not apply." >&2
+    else
+      printf '%s\n' "  These lines carry values listed in $gg_pv_file (real host IPs, MACs or host-key fingerprints). Your changes are STAGED but UNCOMMITTED — do NOT 'git reset --hard'. Read the value from local config, commit an example with documentation values instead (192.0.2.0/24, 00:00:5E:00:53:xx), re-stage and re-commit. The allowlist pragma does not apply. Verify: git log -1 --pretty='%h %G? %s'" >&2
+    fi
+    exit 1
+  fi
 fi
 
 exit 0

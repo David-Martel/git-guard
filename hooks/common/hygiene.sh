@@ -458,8 +458,14 @@ hyg_stale() {
   if [ -n "$_base" ]; then
     git for-each-ref --merged "$_base" --format='%(refname:short)' refs/heads/ > "$HYG_TMP/merged" 2>/dev/null || :
   fi
-  awk -F '\t' -v co="$HYG_TMP/checked-out" -v mf="$HYG_TMP/merged" -v bname="$(hyg_base_name "$_base")" '
+  # Temp-file paths reach awk through ENVIRON, not -v: -v expands backslash
+  # escapes, and a native Windows mktemp returns C:/...\git-guard-hygiene.X,
+  # whose "\g" became "g" so getline read nothing and merged branches went
+  # uncounted (tests/44-hygiene-awk-paths.t.sh).
+  HYG_AWK_CO="$HYG_TMP/checked-out" HYG_AWK_MF="$HYG_TMP/merged" \
+  awk -F '\t' -v bname="$(hyg_base_name "$_base")" '
     BEGIN {
+      co = ENVIRON["HYG_AWK_CO"]; mf = ENVIRON["HYG_AWK_MF"]
       while ((getline l < co) > 0) skip[l] = 1
       while ((getline l < mf) > 0) merged[l] = 1
     }
@@ -1401,7 +1407,8 @@ hyg_sync_checkout() {
   fi
   _fr="$(hyg_sync_fetched "$_rem")"
   [ "$_fr" = "ok" ] || { hyg_sync_note skip "$_wt" "$_br" "fetch-${_fr:-failed} ($_rem)"; return 0; }
-  git -C "$_wt" rev-parse -q --verify "$_up^{commit}" >/dev/null 2>&1 || { hyg_sync_note skip "$_wt" "$_br" upstream-gone; return 0; }
+  # Resolve the upstream once. A concurrent fetch may move the tracking ref.
+  _tip="$(git -C "$_wt" rev-parse -q --verify "$_up^{commit}" 2>/dev/null)" || { hyg_sync_note skip "$_wt" "$_br" upstream-gone; return 0; }
   _gd="$(git -C "$_wt" rev-parse --absolute-git-dir 2>/dev/null)" || { hyg_sync_note skip "$_wt" "$_br" cannot-inspect; return 0; }
   if hyg_op_in_progress "$_gd"; then hyg_sync_note skip "$_wt" "$_br" "in-progress (merge/rebase/cherry-pick/revert/bisect)"; return 0; fi
   [ ! -e "$_gd/index.lock" ] || { hyg_sync_note skip "$_wt" "$_br" "locked: index.lock"; return 0; }
@@ -1414,7 +1421,8 @@ hyg_sync_checkout() {
     else hyg_sync_note skip "$_wt" "$_br" untracked; fi
     return 0
   fi
-  _lr="$(git -C "$_wt" rev-list --left-right --count "HEAD...$_up" 2>/dev/null)" || { hyg_sync_note skip "$_wt" "$_br" count-failed; return 0; }
+  _before="$(git -C "$_wt" rev-parse --verify HEAD 2>/dev/null)" || { hyg_sync_note skip "$_wt" "$_br" cannot-inspect; return 0; }
+  _lr="$(git -C "$_wt" rev-list --left-right --count "$_before...$_tip" 2>/dev/null)" || { hyg_sync_note skip "$_wt" "$_br" count-failed; return 0; }
   _ahead="$(printf '%s' "$_lr" | awk '{print $1}')"; _behind="$(printf '%s' "$_lr" | awk '{print $2}')"
   if [ "${_ahead:-1}" != "0" ]; then hyg_sync_note skip "$_wt" "$_br" "ahead ($_ahead ahead, $_behind behind)"; return 0; fi
   if [ "${_behind:-0}" = "0" ]; then hyg_sync_note current "$_wt" "$_br" up-to-date; return 0; fi
@@ -1424,14 +1432,20 @@ hyg_sync_checkout() {
     unavailable) hyg_sync_note skip "$_wt" "$_br" "cwd-check-unavailable (no Linux /proc)"; return 0 ;;
     ?*) hyg_sync_note skip "$_wt" "$_br" "in-use (pid $_user has its cwd in the tree)"; return 0 ;;
   esac
-  _before="$(git -C "$_wt" rev-parse HEAD 2>/dev/null)"
+  if [ "$(git -C "$_wt" rev-parse --verify HEAD 2>/dev/null)" != "$_before" ] ||
+     [ "$(git -C "$_wt" symbolic-ref -q --short HEAD 2>/dev/null)" != "$_br" ]; then
+    hyg_sync_note skip "$_wt" "$_br" checkout-moved "$_before"; return 0
+  fi
   if [ "$HYG_SYNC_DRY" = "1" ]; then
-    hyg_sync_note would-ff "$_wt" "$_br" "$_behind commit(s) from ${_up#refs/remotes/} (dry run)" "$_before" "$(git -C "$_wt" rev-parse "$_up" 2>/dev/null)"
+    hyg_sync_note would-ff "$_wt" "$_br" "$_behind commit(s) from ${_up#refs/remotes/} (dry run)" "$_before" "$_tip"
     return 0
   fi
-  git -C "$_wt" merge --ff-only --no-overwrite-ignore --quiet "$_up" </dev/null >/dev/null 2>&1
-  _after="$(git -C "$_wt" rev-parse HEAD 2>/dev/null)"
-  if [ "$_after" = "$_before" ]; then hyg_sync_note skip "$_wt" "$_br" merge-refused "$_before" "$_after"; return 0; fi
+  _merge_rc=0
+  git -C "$_wt" merge --ff-only --no-overwrite-ignore --no-autostash --quiet "$_tip" </dev/null >/dev/null 2>&1 || _merge_rc=$?
+  _after="$(git -C "$_wt" rev-parse --verify HEAD 2>/dev/null)"
+  if [ "$_merge_rc" != "0" ] || [ "$_after" != "$_tip" ]; then
+    hyg_sync_note skip "$_wt" "$_br" merge-refused "$_before" "$_after"; return 0
+  fi
   hyg_sync_note ff "$_wt" "$_br" "$_behind commit(s) from ${_up#refs/remotes/}" "$_before" "$_after"
   return 0
 }
@@ -1472,8 +1486,9 @@ hyg_sync_unfresh() {
       "$(git -C "$1" rev-parse -q --verify "$_ubf" 2>/dev/null)"
     # Config keys are branch.<name>.<var>; <name> may hold dots, <var> not.
     git -C "$1" config --get-regexp '^branch\..*\.(remote|merge)$' 2>/dev/null |
-      awk -v rt="$HYG_TMP/rtrefs" -v up="$HYG_TMP/ups" '
+      HYG_AWK_RT="$HYG_TMP/rtrefs" HYG_AWK_UP="$HYG_TMP/ups" awk '
         BEGIN {
+          rt = ENVIRON["HYG_AWK_RT"]; up = ENVIRON["HYG_AWK_UP"]
           while ((getline l < rt) > 0) { split(l, a, "\t"); sha[a[1]] = a[2] }
           while ((getline l < up) > 0) { split(l, a, "\t"); trk[a[1]] = a[2]; has[a[1]] = 1 }
         }
@@ -1491,8 +1506,8 @@ hyg_sync_unfresh() {
   while IFS= read -r _ulr; do
     hyg_sync_ls "$1" "$_ulr" "$3" || { printf 'cannot list remote %s to prove its refs fresh' "$_ulr"; return 0; }
   done < "$HYG_TMP/uremotes"
-  awk -F '\t' -v ls="$HYG_TMP/lsr" '
-    BEGIN { while ((getline l < ls) > 0) { split(l, a, "\t"); rs[a[1] SUBSEP a[3]] = a[2] } }
+  HYG_AWK_LS="$HYG_TMP/lsr" awk -F '\t' '
+    BEGIN { ls = ENVIRON["HYG_AWK_LS"]; while ((getline l < ls) > 0) { split(l, a, "\t"); rs[a[1] SUBSEP a[3]] = a[2] } }
     {
       r = rs[$1 SUBSEP $2]
       if (r != $4) {

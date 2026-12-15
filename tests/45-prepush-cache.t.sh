@@ -196,12 +196,23 @@ t_case_prepush_cache() {
   # --- a pushed ref whose tree is not HEAD's --------------------------------
   ( cd "$r" && git branch -q other && git checkout -q other && printf 'b\n' > b.txt &&
     git add b.txt && git -c core.hooksPath=/dev/null commit -q -m other && git checkout -q main ) || t_fail "fixture: branch other"
-  t_ppc_reject_remote "$r.lab/remote.git" on
+  # Since #170 (tests/50-prepush-ref-binding.t.sh) pre-push refuses a changed
+  # ref whose commit is not HEAD before any gate or cache lookup, because the
+  # worktree gate would qualify the checkout instead. The hook therefore never
+  # consults the cache for such a ref. The cache keeps its own guard as defence
+  # in depth (gg_pc_key requires every published ref to carry HEAD's tree), so
+  # that guard is checked directly, with a HEAD positive control.
   t_ppc_push "$r" "$log" other:refs/heads/other; rc=$?
-  t_ppc_reject_remote "$r.lab/remote.git" off
-  t_ppc_push "$r" "$log" other:refs/heads/other; rc=$?
-  t_expect_rc 0 "$rc" "other tree: push passes"
-  t_ppc_runs_is "$r" 18 "other tree: a ref whose tree differs from HEAD is never cached"
+  if [ "$rc" -ne 0 ]; then t_ok "other tree: ref binding refuses a commit that is not checked out (rc=$rc)"; else t_fail "other tree: ref binding refuses a commit that is not checked out (rc=$rc)"; fi
+  grep -q 'publishes commits that are not checked out' "$log"; t_assert $? "other tree: the refusal names the ref binding"
+  t_ppc_runs_is "$r" 16 "other tree: refused before the gate or the cache runs"
+  _ppc_zero=0000000000000000000000000000000000000000
+  printf 'refs/heads/other %s refs/heads/other %s\n' "$(git -C "$r" rev-parse other)" "$_ppc_zero" > "$r.lab/other.refs"
+  printf 'refs/heads/main %s refs/heads/other %s\n' "$(git -C "$r" rev-parse HEAD)" "$_ppc_zero" > "$r.lab/head.refs"
+  _ppc_key="$(cd "$r" && sh "$GG_ROOT/hooks/common/prepush_cache.sh" key "$r.lab/other.refs" pre-push.local origin "$r.lab/remote.git")"; rc=$?
+  if [ "$rc" -ne 0 ] && [ -z "$_ppc_key" ]; then t_ok "other tree: the cache declines a key for a ref whose tree differs from HEAD"; else t_fail "other tree: the cache declines a key for a ref whose tree differs from HEAD (rc=$rc)"; fi
+  _ppc_key="$(cd "$r" && sh "$GG_ROOT/hooks/common/prepush_cache.sh" key "$r.lab/head.refs" pre-push.local origin "$r.lab/remote.git")"; rc=$?
+  if [ "$rc" -eq 0 ] && [ -n "$_ppc_key" ]; then t_ok "other tree: control: the same call keys HEAD's tree"; else t_fail "other tree: control: the same call keys HEAD's tree (rc=$rc)"; fi
 
   # --- a failing gate is never recorded -------------------------------------
   ( cd "$r" && printf 'c\n' > c.txt && git add c.txt && git -c core.hooksPath=/dev/null commit -q -m c ) || t_fail "fixture: commit c"
@@ -210,21 +221,21 @@ t_case_prepush_cache() {
   if [ "$rc" -ne 0 ]; then t_ok "fail: a failing gate refuses the push (rc=$rc)"; else t_fail "fail: a failing gate refuses the push (rc=$rc)"; fi
   t_ppc_push "$r" "$log" HEAD:refs/heads/fail1; rc=$?
   if [ "$rc" -ne 0 ]; then t_ok "fail: identical retry is refused again (rc=$rc)"; else t_fail "fail: identical retry is refused again (rc=$rc)"; fi
-  t_ppc_runs_is "$r" 20 "fail: the retry ran the gate (a failure is never cached)"
+  t_ppc_runs_is "$r" 18 "fail: the retry ran the gate (a failure is never cached)"
   rm -f "$r.lab/fail"
   t_ppc_push "$r" "$log" HEAD:refs/heads/fail1; rc=$?
   t_expect_rc 0 "$rc" "fail: once the gate passes the push passes"
-  t_ppc_runs_is "$r" 21 "fail: the passing run executed the gate"
+  t_ppc_runs_is "$r" 19 "fail: the passing run executed the gate"
 
   # --- a changed gate file changes the key ----------------------------------
   t_ppc_reject_remote "$r.lab/remote.git" on
   t_ppc_push "$r" "$log" HEAD:refs/heads/gate1; rc=$?
-  t_ppc_runs_is "$r" 22 "gate: initial run cached gate1"
+  t_ppc_runs_is "$r" 20 "gate: initial run cached gate1"
   printf '# v2\n' >> "$r/.git-guard/pre-push.local"
   t_ppc_reject_remote "$r.lab/remote.git" off
   t_ppc_push "$r" "$log" HEAD:refs/heads/gate1; rc=$?
   t_expect_rc 0 "$rc" "gate: push with the changed gate passes"
-  t_ppc_runs_is "$r" 23 "gate: a changed gate file runs the gate"
+  t_ppc_runs_is "$r" 21 "gate: a changed gate file runs the gate"
 
   # --- provider readiness: external downstream chmod -x & repo resolution ---
   _ext="$r.lab/ext-gate.sh"
@@ -232,7 +243,7 @@ t_case_prepush_cache() {
   chmod +x "$_ext"
   t_ppc_reject_remote "$r.lab/remote.git" on
   ( cd "$r" && GIT_GUARD_DOWNSTREAM_PRE_PUSH="$_ext" git push -q origin HEAD:refs/heads/ext1 ) >"$log" 2>&1
-  t_ppc_runs_is "$r" 24 "ext provider: initial push ran external gate"
+  t_ppc_runs_is "$r" 22 "ext provider: initial push ran external gate"
   t_ppc_reject_remote "$r.lab/remote.git" off
   if gg_is_windows; then
     t_skip "ext provider: chmod -x non-executable mode NOT_TESTED on Windows"
@@ -256,7 +267,7 @@ t_case_prepush_cache() {
   # GIT_EXEC_PATH ahead of PATH on Git for Windows).
   t_ppc_reject_remote "$r.lab/remote.git" on
   t_ppc_push "$r" "$log" HEAD:refs/heads/hashfail; rc=$?
-  t_ppc_runs_is "$r" 25 "hash failure setup: cached hashfail"
+  t_ppc_runs_is "$r" 23 "hash failure setup: cached hashfail"
   t_ppc_reject_remote "$r.lab/remote.git" off
   _real_git="$(command -v git)"
   _badgit="$r.lab/badgit"
@@ -268,7 +279,7 @@ t_case_prepush_cache() {
   printf 'refs/heads/main %s refs/heads/hashfail 0000000000000000000000000000000000000000\n' "$_hf_sha" > "$_hf_refs"
   ( cd "$r" && PATH="$_badgit:$PATH" sh "$GG_ROOT/hooks/pre-push" origin "$r.lab/remote.git" < "$_hf_refs" ) >"$log" 2>&1; rc=$?
   t_expect_rc 0 "$rc" "hash failure: hook still succeeds by falling back to running the gate"
-  t_ppc_runs_is "$r" 26 "hash failure: failed provider hashing declines cache reuse and runs the gate"
+  t_ppc_runs_is "$r" 24 "hash failure: failed provider hashing declines cache reuse and runs the gate"
 
   # --- negative: hidden tracked edits (assume-unchanged / skip-worktree) ----
   # Neither direction may reuse a pass: a cached clean pass must not be reused
@@ -278,33 +289,33 @@ t_case_prepush_cache() {
   ( cd "$r" && git update-index --assume-unchanged a.txt ) || t_fail "fixture: assume-unchanged write"
   printf 'substituted-before-record\n' > "$r/a.txt"
   t_ppc_push "$r" "$log" HEAD:refs/heads/hidden0; rc=$?
-  t_ppc_runs_is "$r" 27 "assume-unchanged record: gate ran against substituted source"
+  t_ppc_runs_is "$r" 25 "assume-unchanged record: gate ran against substituted source"
   ( cd "$r" && git update-index --no-assume-unchanged a.txt && git checkout -q -- a.txt ) || t_fail "fixture: restore assume-unchanged write"
   t_ppc_reject_remote "$r.lab/remote.git" off
   t_ppc_push "$r" "$log" HEAD:refs/heads/hidden0; rc=$?
   t_expect_rc 0 "$rc" "assume-unchanged record: clean retry after restoring HEAD passes"
-  t_ppc_runs_is "$r" 28 "assume-unchanged record: pass under substituted source was never cached for HEAD"
+  t_ppc_runs_is "$r" 26 "assume-unchanged record: pass under substituted source was never cached for HEAD"
 
   t_ppc_reject_remote "$r.lab/remote.git" on
   t_ppc_push "$r" "$log" HEAD:refs/heads/hidden1; rc=$?
-  t_ppc_runs_is "$r" 29 "hidden flags setup: clean push cached hidden1"
+  t_ppc_runs_is "$r" 27 "hidden flags setup: clean push cached hidden1"
   t_ppc_reject_remote "$r.lab/remote.git" off
   ( cd "$r" && git update-index --assume-unchanged a.txt ) || t_fail "fixture: assume-unchanged"
   printf 'substituted-assume\n' > "$r/a.txt"
   t_ppc_push "$r" "$log" HEAD:refs/heads/hidden1; rc=$?
   t_expect_rc 0 "$rc" "assume-unchanged: push passes by running gate"
-  t_ppc_runs_is "$r" 30 "assume-unchanged: hidden tracked edit misses cache and runs the gate"
+  t_ppc_runs_is "$r" 28 "assume-unchanged: hidden tracked edit misses cache and runs the gate"
   ( cd "$r" && git update-index --no-assume-unchanged a.txt && git checkout -q -- a.txt ) || t_fail "fixture: restore assume-unchanged"
 
   t_ppc_reject_remote "$r.lab/remote.git" on
   t_ppc_push "$r" "$log" HEAD:refs/heads/hidden2; rc=$?
-  t_ppc_runs_is "$r" 31 "skip-worktree setup: clean push cached hidden2"
+  t_ppc_runs_is "$r" 29 "skip-worktree setup: clean push cached hidden2"
   t_ppc_reject_remote "$r.lab/remote.git" off
   ( cd "$r" && git update-index --skip-worktree a.txt ) || t_fail "fixture: skip-worktree"
   printf 'substituted-skip\n' > "$r/a.txt"
   t_ppc_push "$r" "$log" HEAD:refs/heads/hidden2; rc=$?
   t_expect_rc 0 "$rc" "skip-worktree: push passes by running gate"
-  t_ppc_runs_is "$r" 32 "skip-worktree: hidden tracked edit misses cache and runs the gate"
+  t_ppc_runs_is "$r" 30 "skip-worktree: hidden tracked edit misses cache and runs the gate"
   ( cd "$r" && git update-index --no-skip-worktree a.txt && git checkout -q -- a.txt ) || t_fail "fixture: restore skip-worktree"
 
   # --- negative: dirty submodule & hidden submodule index flags -------------
@@ -323,26 +334,26 @@ t_case_prepush_cache() {
   ) || t_fail "fixture: add submodule"
   t_ppc_reject_remote "$r.lab/remote.git" on
   t_ppc_push "$r" "$log" HEAD:refs/heads/sub1; rc=$?
-  t_ppc_runs_is "$r" 33 "submodule setup: clean submodule push ran and cached"
+  t_ppc_runs_is "$r" 31 "submodule setup: clean submodule push ran and cached"
   t_ppc_reject_remote "$r.lab/remote.git" off
   ( cd "$r/sub" && git update-index --assume-unchanged sub.txt ) || t_fail "fixture: sub assume-unchanged"
   printf 'sub-hidden-assume\n' >> "$r/sub/sub.txt"
   t_ppc_push "$r" "$log" HEAD:refs/heads/sub1; rc=$?
   t_expect_rc 0 "$rc" "submodule assume-unchanged: push passes by running gate"
-  t_ppc_runs_is "$r" 34 "submodule assume-unchanged: hidden submodule edit misses cache and runs the gate"
+  t_ppc_runs_is "$r" 32 "submodule assume-unchanged: hidden submodule edit misses cache and runs the gate"
   ( cd "$r/sub" && git update-index --no-assume-unchanged sub.txt && git checkout -q -- sub.txt ) || t_fail "fixture: restore sub assume-unchanged"
   git -C "$r.lab/remote.git" update-ref -d refs/heads/sub1
   ( cd "$r/sub" && git update-index --skip-worktree sub.txt ) || t_fail "fixture: sub skip-worktree"
   printf 'sub-hidden-skip\n' >> "$r/sub/sub.txt"
   t_ppc_push "$r" "$log" HEAD:refs/heads/sub1; rc=$?
   t_expect_rc 0 "$rc" "submodule skip-worktree: push passes by running gate"
-  t_ppc_runs_is "$r" 35 "submodule skip-worktree: hidden submodule edit misses cache and runs the gate"
+  t_ppc_runs_is "$r" 33 "submodule skip-worktree: hidden submodule edit misses cache and runs the gate"
   ( cd "$r/sub" && git update-index --no-skip-worktree sub.txt && git checkout -q -- sub.txt ) || t_fail "fixture: restore sub skip-worktree"
   git -C "$r.lab/remote.git" update-ref -d refs/heads/sub1
   printf 'dirty-sub\n' >> "$r/sub/sub.txt"
   t_ppc_push "$r" "$log" HEAD:refs/heads/sub1; rc=$?
   t_expect_rc 0 "$rc" "submodule dirty: push passes by running gate"
-  t_ppc_runs_is "$r" 36 "submodule dirty: dirty submodule with ignore=all misses cache and runs the gate"
+  t_ppc_runs_is "$r" 34 "submodule dirty: dirty submodule with ignore=all misses cache and runs the gate"
   ( cd "$r/sub" && git checkout -q -- sub.txt ) || t_fail "fixture: restore dirty sub"
 
   # --- negative: uninitialized <-> initialized submodule transitions --------
@@ -356,23 +367,23 @@ t_case_prepush_cache() {
   ( cd "$r" && git submodule -q deinit -f sub ) || t_fail "fixture: deinit sub"
   t_ppc_reject_remote "$r.lab/remote.git" on
   ( cd "$r" && GIT_GUARD_DOWNSTREAM_PRE_PUSH="$_subgate" git push -q origin HEAD:refs/heads/subinit1 ) >"$log" 2>&1
-  t_ppc_runs_is "$r" 37 "submodule init: pass recorded while submodule is uninitialized"
+  t_ppc_runs_is "$r" 35 "submodule init: pass recorded while submodule is uninitialized"
   ( cd "$r" && git -c protocol.file.allow=always submodule -q update --init --recursive ) || t_fail "fixture: init sub"
   t_ppc_reject_remote "$r.lab/remote.git" off
   ( cd "$r" && GIT_GUARD_DOWNSTREAM_PRE_PUSH="$_subgate" git push -q origin HEAD:refs/heads/subinit1 ) >"$log" 2>&1; rc=$?
   if [ "$rc" -ne 0 ]; then t_ok "submodule init: push after submodule init fails gate instead of hitting cache (rc=$rc)"; else t_fail "submodule init: push after submodule init fails gate instead of hitting cache (rc=$rc)"; fi
-  t_ppc_runs_is "$r" 38 "submodule init: initializing submodule invalidates cache and runs the gate"
+  t_ppc_runs_is "$r" 36 "submodule init: initializing submodule invalidates cache and runs the gate"
   if grep -q "$skip_re" "$log"; then t_fail "submodule init: no cached-pass line after init"; else t_ok "submodule init: no cached-pass line after init"; fi
 
   # Reverse direction: initialized pass must not be reused after deinit.
   t_ppc_reject_remote "$r.lab/remote.git" on
   t_ppc_push "$r" "$log" HEAD:refs/heads/subinit2; rc=$?
-  t_ppc_runs_is "$r" 39 "submodule deinit: pass recorded while submodule is initialized"
+  t_ppc_runs_is "$r" 37 "submodule deinit: pass recorded while submodule is initialized"
   ( cd "$r" && git submodule -q deinit -f sub ) || t_fail "fixture: deinit sub reverse"
   t_ppc_reject_remote "$r.lab/remote.git" off
   t_ppc_push "$r" "$log" HEAD:refs/heads/subinit2; rc=$?
   t_expect_rc 0 "$rc" "submodule deinit: push after deinit passes by running gate"
-  t_ppc_runs_is "$r" 40 "submodule deinit: deinitializing submodule invalidates cache and runs the gate"
+  t_ppc_runs_is "$r" 38 "submodule deinit: deinitializing submodule invalidates cache and runs the gate"
   if grep -q "$skip_re" "$log"; then t_fail "submodule deinit: no cached-pass line after deinit"; else t_ok "submodule deinit: no cached-pass line after deinit"; fi
   ( cd "$r" && git -c protocol.file.allow=always submodule -q update --init --recursive ) || t_fail "fixture: re-init sub"
 
@@ -388,13 +399,13 @@ t_case_prepush_cache() {
   : > "$r.lab/midgate-edit"
   t_ppc_reject_remote "$r.lab/remote.git" on
   ( cd "$r" && QA_DEBUG=1 GIT_GUARD_DOWNSTREAM_PRE_PUSH="$_mggate" git push -q origin HEAD:refs/heads/midgate1 ) >"$log" 2>&1
-  t_ppc_runs_is "$r" 41 "mid-gate edit: gate ran and edited worktree during execution"
+  t_ppc_runs_is "$r" 39 "mid-gate edit: gate ran and edited worktree during execution"
   grep -q 'pass not cached' "$log"; t_assert $? "mid-gate edit: QA_DEBUG=1 explains post-gate revalidation skipped recording"
   ( cd "$r" && git checkout -q -- midgate.txt ) || t_fail "fixture: restore midgate.txt"
   t_ppc_reject_remote "$r.lab/remote.git" off
   ( cd "$r" && GIT_GUARD_DOWNSTREAM_PRE_PUSH="$_mggate" git push -q origin HEAD:refs/heads/midgate1 ) >"$log" 2>&1; rc=$?
   if [ "$rc" -ne 0 ]; then t_ok "mid-gate edit: retry after restoring HEAD fails gate instead of reusing pass (rc=$rc)"; else t_fail "mid-gate edit: retry after restoring HEAD fails gate instead of reusing pass (rc=$rc)"; fi
-  t_ppc_runs_is "$r" 42 "mid-gate edit: post-gate revalidation prevented caching modified-source pass"
+  t_ppc_runs_is "$r" 40 "mid-gate edit: post-gate revalidation prevented caching modified-source pass"
   if grep -q "$skip_re" "$log"; then t_fail "mid-gate edit: no cached-pass line after restore"; else t_ok "mid-gate edit: no cached-pass line after restore"; fi
 
   # --- negative: configured Git clean filter on provider file ---------------
@@ -407,13 +418,13 @@ t_case_prepush_cache() {
   chmod +x "$r/.git-guard/pre-push.local"
   t_ppc_reject_remote "$r.lab/remote.git" on
   t_ppc_push "$r" "$log" HEAD:refs/heads/filter1; rc=$?
-  t_ppc_runs_is "$r" 43 "clean filter: initial passing provider cached filter1"
+  t_ppc_runs_is "$r" 41 "clean filter: initial passing provider cached filter1"
   printf '#!/bin/sh\necho run >> "%s/runs"\necho "filtered provider FAILED" >&2\nexit 7\n' "$r.lab" > "$r/.git-guard/pre-push.local"
   chmod +x "$r/.git-guard/pre-push.local"
   t_ppc_reject_remote "$r.lab/remote.git" off
   t_ppc_push "$r" "$log" HEAD:refs/heads/filter1; rc=$?
   if [ "$rc" -ne 0 ]; then t_ok "clean filter: modified failing provider blocks push instead of hitting cache (rc=$rc)"; else t_fail "clean filter: modified failing provider blocks push instead of hitting cache (rc=$rc)"; fi
-  t_ppc_runs_is "$r" 44 "clean filter: --no-filters detects raw provider byte change and runs the gate"
+  t_ppc_runs_is "$r" 42 "clean filter: --no-filters detects raw provider byte change and runs the gate"
   if grep -q "$skip_re" "$log"; then t_fail "clean filter: no cached-pass line for modified provider"; else t_ok "clean filter: no cached-pass line for modified provider"; fi
 
   # --- negative: clean alternate GIT_INDEX_FILE cannot hide dirty default index ---
@@ -427,7 +438,7 @@ t_case_prepush_cache() {
   chmod +x "$_idxgate"
   t_ppc_reject_remote "$r.lab/remote.git" on
   ( cd "$r" && GIT_GUARD_DOWNSTREAM_PRE_PUSH="$_idxgate" git push -q origin HEAD:refs/heads/altidx1 ) >"$log" 2>&1
-  t_ppc_runs_is "$r" 45 "alternate GIT_INDEX_FILE: initial clean push cached altidx1"
+  t_ppc_runs_is "$r" 43 "alternate GIT_INDEX_FILE: initial clean push cached altidx1"
   _clean_idx="$r.lab/clean.index"
   cp "$r/.git/index" "$_clean_idx" || t_fail "fixture: copy clean index"
   # Modify ONLY the default index while keeping worktree files identical to HEAD.
@@ -437,19 +448,19 @@ t_case_prepush_cache() {
   t_ppc_reject_remote "$r.lab/remote.git" off
   ( cd "$r" && GIT_INDEX_FILE="$_clean_idx" GIT_GUARD_DOWNSTREAM_PRE_PUSH="$_idxgate" git push -q origin HEAD:refs/heads/altidx1 ) >"$log" 2>&1; rc=$?
   if [ "$rc" -ne 0 ]; then t_ok "alternate GIT_INDEX_FILE: dirty default index rejects push instead of hitting cache (rc=$rc)"; else t_fail "alternate GIT_INDEX_FILE: dirty default index rejects push instead of hitting cache (rc=$rc)"; fi
-  t_ppc_runs_is "$r" 46 "alternate GIT_INDEX_FILE: provider-context check missed cache and ran the gate"
+  t_ppc_runs_is "$r" 44 "alternate GIT_INDEX_FILE: provider-context check missed cache and ran the gate"
   if grep -q "$skip_re" "$log"; then t_fail "alternate GIT_INDEX_FILE: no cached-pass line"; else t_ok "alternate GIT_INDEX_FILE: no cached-pass line"; fi
 
   # Record-side protection: a pass run while default index is dirty under a clean
   # alternate GIT_INDEX_FILE must never be recorded for clean HEAD.
   t_ppc_reject_remote "$r.lab/remote.git" on
   ( cd "$r" && GIT_INDEX_FILE="$_clean_idx" GIT_GUARD_DOWNSTREAM_PRE_PUSH="$_ext" git push -q origin HEAD:refs/heads/altidx2 ) >"$log" 2>&1
-  t_ppc_runs_is "$r" 47 "alternate GIT_INDEX_FILE record: gate ran under dirty default index"
+  t_ppc_runs_is "$r" 45 "alternate GIT_INDEX_FILE record: gate ran under dirty default index"
   ( cd "$r" && git reset -q HEAD -- a.txt ) || t_fail "fixture: reset default index"
   t_ppc_reject_remote "$r.lab/remote.git" off
   ( cd "$r" && GIT_GUARD_DOWNSTREAM_PRE_PUSH="$_ext" git push -q origin HEAD:refs/heads/altidx2 ) >"$log" 2>&1; rc=$?
   t_expect_rc 0 "$rc" "alternate GIT_INDEX_FILE record: clean retry after resetting default index passes"
-  t_ppc_runs_is "$r" 48 "alternate GIT_INDEX_FILE record: dirty-default-index run was never cached for HEAD"
+  t_ppc_runs_is "$r" 46 "alternate GIT_INDEX_FILE record: dirty-default-index run was never cached for HEAD"
   if grep -q "$skip_re" "$log"; then t_fail "alternate GIT_INDEX_FILE record: no cached-pass line after reset"; else t_ok "alternate GIT_INDEX_FILE record: no cached-pass line after reset"; fi
 
   # --- negative: clean-filtered tracked source edits (root, mid-gate, sub) --
@@ -466,19 +477,19 @@ t_case_prepush_cache() {
   chmod +x "$_fsrcgate"
   t_ppc_reject_remote "$r.lab/remote.git" on
   ( cd "$r" && GIT_GUARD_DOWNSTREAM_PRE_PUSH="$_fsrcgate" git push -q origin HEAD:refs/heads/fsrc1 ) >"$log" 2>&1
-  t_ppc_runs_is "$r" 49 "filtered source: initial clean push cached fsrc1"
+  t_ppc_runs_is "$r" 47 "filtered source: initial clean push cached fsrc1"
   printf 'fail-source\n' > "$r/filtered-src.txt"
   _fsrc_st="$(git -C "$r" status --porcelain=v1 --untracked-files=all --ignore-submodules=none)"
   if [ -z "$_fsrc_st" ]; then t_ok "filtered source: clean filter hides tracked edit from git status"; else t_fail "filtered source: expected clean status under filter, got: $_fsrc_st"; fi
   t_ppc_reject_remote "$r.lab/remote.git" off
   ( cd "$r" && GIT_GUARD_DOWNSTREAM_PRE_PUSH="$_fsrcgate" git push -q origin HEAD:refs/heads/fsrc1 ) >"$log" 2>&1; rc=$?
   if [ "$rc" -ne 0 ]; then t_ok "filtered source: modified tracked file fails gate instead of reusing stale pass (rc=$rc)"; else t_fail "filtered source: modified tracked file fails gate instead of reusing stale pass (rc=$rc)"; fi
-  t_ppc_runs_is "$r" 50 "filtered source: raw content hash missed cache and ran the gate"
+  t_ppc_runs_is "$r" 48 "filtered source: raw content hash missed cache and ran the gate"
   if grep -q "$skip_re" "$log"; then t_fail "filtered source: no cached-pass line for modified source"; else t_ok "filtered source: no cached-pass line for modified source"; fi
   printf 'pass-source\n' > "$r/filtered-src.txt"
   ( cd "$r" && GIT_GUARD_DOWNSTREAM_PRE_PUSH="$_fsrcgate" git push -q origin HEAD:refs/heads/fsrc1 ) >"$log" 2>&1; rc=$?
   t_expect_rc 0 "$rc" "filtered source: restoring original passing bytes hits cache and passes"
-  t_ppc_runs_is "$r" 50 "filtered source: unchanged raw bytes still reuse cached pass"
+  t_ppc_runs_is "$r" 48 "filtered source: unchanged raw bytes still reuse cached pass"
   grep -q "$skip_re" "$log"; t_assert $? "filtered source: restored bytes print cached-pass line"
 
   # Post-gate revalidation under clean filter: a gate that mutates a filtered
@@ -494,7 +505,7 @@ t_case_prepush_cache() {
   : > "$r.lab/fmid-edit"
   t_ppc_reject_remote "$r.lab/remote.git" on
   ( cd "$r" && QA_DEBUG=1 GIT_GUARD_DOWNSTREAM_PRE_PUSH="$_fmidgate" git push -q origin HEAD:refs/heads/fmid1 ) >"$log" 2>&1
-  t_ppc_runs_is "$r" 51 "filtered mid-gate: gate ran and mutated filtered tracked file"
+  t_ppc_runs_is "$r" 49 "filtered mid-gate: gate ran and mutated filtered tracked file"
   grep -q 'pass not cached' "$log"; t_assert $? "filtered mid-gate: QA_DEBUG=1 confirms post-gate revalidation skipped recording"
   _fmid_st="$(git -C "$r" status --porcelain=v1 --untracked-files=all --ignore-submodules=none)"
   if [ -z "$_fmid_st" ]; then t_ok "filtered mid-gate: clean filter hid mid-gate edit from git status"; else t_fail "filtered mid-gate: expected clean status under filter, got: $_fmid_st"; fi
@@ -502,7 +513,7 @@ t_case_prepush_cache() {
   t_ppc_reject_remote "$r.lab/remote.git" off
   ( cd "$r" && GIT_GUARD_DOWNSTREAM_PRE_PUSH="$_fmidgate" git push -q origin HEAD:refs/heads/fmid1 ) >"$log" 2>&1; rc=$?
   if [ "$rc" -ne 0 ]; then t_ok "filtered mid-gate: retry after restoring HEAD fails gate instead of reusing pass (rc=$rc)"; else t_fail "filtered mid-gate: retry after restoring HEAD fails gate instead of reusing pass (rc=$rc)"; fi
-  t_ppc_runs_is "$r" 52 "filtered mid-gate: post-gate revalidation prevented caching modified filtered pass"
+  t_ppc_runs_is "$r" 50 "filtered mid-gate: post-gate revalidation prevented caching modified filtered pass"
   if grep -q "$skip_re" "$log"; then t_fail "filtered mid-gate: no cached-pass line after restore"; else t_ok "filtered mid-gate: no cached-pass line after restore"; fi
 
   # Submodule clean filter: editing a tracked file inside an initialized
@@ -521,7 +532,7 @@ t_case_prepush_cache() {
   chmod +x "$_fsubgate"
   t_ppc_reject_remote "$r.lab/remote.git" on
   ( cd "$r" && GIT_GUARD_DOWNSTREAM_PRE_PUSH="$_fsubgate" git push -q origin HEAD:refs/heads/fsub1 ) >"$log" 2>&1
-  t_ppc_runs_is "$r" 53 "filtered submodule: initial clean push cached fsub1"
+  t_ppc_runs_is "$r" 51 "filtered submodule: initial clean push cached fsub1"
   printf 'sub2\n' > "$r/sub/sub.txt"
   _fsub_root_st="$(git -C "$r" status --porcelain=v1 --untracked-files=all --ignore-submodules=none)"
   _fsub_sub_st="$(git -C "$r/sub" status --porcelain=v1 --untracked-files=all --ignore-submodules=none)"
@@ -533,7 +544,7 @@ t_case_prepush_cache() {
   t_ppc_reject_remote "$r.lab/remote.git" off
   ( cd "$r" && GIT_GUARD_DOWNSTREAM_PRE_PUSH="$_fsubgate" git push -q origin HEAD:refs/heads/fsub1 ) >"$log" 2>&1; rc=$?
   if [ "$rc" -ne 0 ]; then t_ok "filtered submodule: modified submodule file fails gate instead of reusing stale pass (rc=$rc)"; else t_fail "filtered submodule: modified submodule file fails gate instead of reusing stale pass (rc=$rc)"; fi
-  t_ppc_runs_is "$r" 54 "filtered submodule: submodule raw content hash missed cache and ran the gate"
+  t_ppc_runs_is "$r" 52 "filtered submodule: submodule raw content hash missed cache and ran the gate"
   if grep -q "$skip_re" "$log"; then t_fail "filtered submodule: no cached-pass line for modified submodule"; else t_ok "filtered submodule: no cached-pass line for modified submodule"; fi
   printf 'sub1\n' > "$r/sub/sub.txt"
 
@@ -552,14 +563,14 @@ t_case_prepush_cache() {
   printf '.git-guard/\n' >> "$r/.git/info/exclude"
   t_ppc_reject_remote "$r.lab/remote.git" on
   ( cd "$r" && PATH="$_lhbin:$PATH" GIT_GUARD_DOWNSTREAM_PRE_PUSH="" git push -q origin HEAD:refs/heads/lhdir1 ) >"$log" 2>&1
-  t_ppc_runs_is "$r" 55 "provider precedence: initial lefthook push cached lhdir1"
+  t_ppc_runs_is "$r" 53 "provider precedence: initial lefthook push cached lhdir1"
   mkdir -p "$r/.git-guard/pre-push.local"
   chmod +x "$r/.git-guard/pre-push.local"
   t_ppc_reject_remote "$r.lab/remote.git" off
   ( cd "$r" && PATH="$_lhbin:$PATH" GIT_GUARD_DOWNSTREAM_PRE_PUSH="" git push -q origin HEAD:refs/heads/lhdir1 ) >"$log" 2>&1; rc=$?
   if [ "$rc" -ne 0 ]; then t_ok "provider precedence: executable directory at pre-push.local fails instead of hitting lefthook cache (rc=$rc)"; else t_fail "provider precedence: executable directory at pre-push.local fails instead of hitting lefthook cache (rc=$rc)"; fi
   if grep -q "$skip_re" "$log"; then t_fail "provider precedence: no cached-pass line when pre-push.local dir shadows lefthook"; else t_ok "provider precedence: no cached-pass line when pre-push.local dir shadows lefthook"; fi
-  t_ppc_runs_is "$r" 55 "provider precedence: lefthook did not run while shadowed by pre-push.local dir"
+  t_ppc_runs_is "$r" 53 "provider precedence: lefthook did not run while shadowed by pre-push.local dir"
   rmdir "$r/.git-guard/pre-push.local" "$r/.git-guard" 2>/dev/null || true
   ( cd "$r" && PATH="$_lhbin:$PATH" GIT_GUARD_DOWNSTREAM_PRE_PUSH="" git push -q origin HEAD:refs/heads/lhdir1 ) >"$log" 2>&1; rc=$?
   t_expect_rc 0 "$rc" "provider precedence: removing shadowing dir restores cached lefthook pass"
@@ -573,12 +584,12 @@ t_case_prepush_cache() {
   printf 'pre-push:\n  commands:\n    noop:\n      run: "true"\n' > "$r/lefthook-local.yml"
   t_ppc_reject_remote "$r.lab/remote.git" on
   ( cd "$r" && PATH="$_lhbin:$PATH" GIT_GUARD_DOWNSTREAM_PRE_PUSH="" git push -q origin HEAD:refs/heads/lhov1 ) >"$log" 2>&1
-  t_ppc_runs_is "$r" 56 "lefthook override path: initial lefthook-local.yml push cached lhov1"
+  t_ppc_runs_is "$r" 54 "lefthook override path: initial lefthook-local.yml push cached lhov1"
   mv "$r/lefthook-local.yml" "$r/lefthook-local.toml"
   t_ppc_reject_remote "$r.lab/remote.git" off
   ( cd "$r" && PATH="$_lhbin:$PATH" GIT_GUARD_DOWNSTREAM_PRE_PUSH="" git push -q origin HEAD:refs/heads/lhov1 ) >"$log" 2>&1; rc=$?
   t_expect_rc 0 "$rc" "lefthook override path: push after renaming .yml to .toml succeeds via fresh run"
-  t_ppc_runs_is "$r" 57 "lefthook override path: renaming .yml to .toml with same bytes misses cache"
+  t_ppc_runs_is "$r" 55 "lefthook override path: renaming .yml to .toml with same bytes misses cache"
   if grep -q "$skip_re" "$log"; then t_fail "lefthook override path: no cached-pass line after rename"; else t_ok "lefthook override path: no cached-pass line after rename"; fi
   rm -f "$r/lefthook-local.toml"
 
