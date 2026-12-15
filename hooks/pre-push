@@ -581,6 +581,76 @@ git_guard_pushed_precommit_config() {
   return 1
 }
 
+# The repo's .git-guard/pre-push.local and `lefthook run pre-push` run in the
+# working tree, so they qualify whatever is checked out. A push of another
+# commit was judged by the checkout: a failing branch passed from a clean
+# checkout, a clean branch was blamed for a dirty one (sentinel-spark,
+# 2026-12-12), and a pushed branch declaring a gate the checkout lacks ran none.
+# Refuse any changed update whose commit is not HEAD whenever such a gate runs
+# here or a pushed commit declares one, and name the route that does qualify
+# it. The pre-commit framework route below already enforces the same binding
+# in precommit-provider.sh. GIT_GUARD_DOWNSTREAM_PRE_PUSH is the host's explicit
+# hook: it replaces the repo's providers, receives the ref list and owns its
+# own binding (clarius's repo-gates refuses non-HEAD commits itself), so it is
+# not checked here. tests/50-prepush-ref-binding.t.sh pins this.
+git_guard_lefthook_skipped() {
+  ! command -v lefthook >/dev/null 2>&1 && [ "${GIT_GUARD_ALLOW_MISSING_LEFTHOOK:-}" = "1" ]
+}
+git_guard_worktree_gate() {
+  if [ -n "$git_guard_repo_root" ] && [ -x "$git_guard_repo_root/.git-guard/pre-push.local" ]; then
+    printf '%s' '.git-guard/pre-push.local'; return 0
+  fi
+  if git_guard_lefthook_config "$git_guard_repo_root" >/dev/null 2>&1; then
+    git_guard_lefthook_skipped && return 1
+    printf '%s' 'lefthook'; return 0
+  fi
+  return 1
+}
+# git_guard_declared_gate COMMIT — succeed if COMMIT's tree declares a worktree gate.
+git_guard_declared_gate() {
+  git cat-file -e "$1:.git-guard/pre-push.local" 2>/dev/null && return 0
+  git_guard_lefthook_skipped && return 1
+  for _gg_stem in lefthook .lefthook .config/lefthook; do
+    for _gg_ext in yml yaml json toml; do
+      git cat-file -e "$1:${_gg_stem}.${_gg_ext}" 2>/dev/null && return 0
+    done
+  done
+  return 1
+}
+git_guard_require_pushed_head() {
+  [ -n "$git_guard_stdin" ] || return 0
+  [ -z "${GIT_GUARD_DOWNSTREAM_PRE_PUSH:-}" ] || return 0
+  _gg_gate="$(git_guard_worktree_gate)" || _gg_gate=""
+  _gg_head="$(git rev-parse -q --verify 'HEAD^{commit}' 2>/dev/null)" || _gg_head=""
+  _gg_unbound=""
+  while read -r _gg_bref _gg_bsha _gg_brref _gg_brsha _gg_bmore; do
+    case "${_gg_bsha:-}" in *[!0]*) : ;; *) continue ;; esac   # deletion or blank
+    _gg_bcommit="$(git rev-parse -q --verify "${_gg_bsha}^{commit}" 2>/dev/null)" || continue
+    _gg_bremote="$(git rev-parse -q --verify "${_gg_brsha:-0}^{commit}" 2>/dev/null)" || _gg_bremote=""
+    [ "$_gg_bcommit" != "$_gg_bremote" ] || continue          # unchanged on the remote
+    [ "$_gg_bcommit" != "$_gg_head" ] || continue
+    if [ -z "$_gg_gate" ]; then
+      git_guard_declared_gate "$_gg_bcommit" || continue
+      _gg_gate="the gate that commit declares"
+    fi
+    _gg_unbound="$_gg_unbound
+    $_gg_bref at $_gg_bcommit"
+  done < "$git_guard_stdin"
+  [ -n "$_gg_unbound" ] || return 0
+  printf '%s\n' \
+    "git-guard BLOCK: this push publishes commits that are not checked out:$_gg_unbound" \
+    "  checked out: ${_gg_head:-an unborn HEAD}" \
+    "The repo's pre-push gate ($_gg_gate) runs in the working tree, so it would" \
+    "qualify the checkout, not the commits being pushed." \
+    "Push each one from a checkout of that commit:" \
+    "  * git worktree add <dir> <branch>, then run the same git push inside <dir>" \
+    "    (the worktree shares this repository's objects, so nothing is copied);" \
+    "  * or git switch <branch> here and push again." \
+    "Do NOT use --no-verify." >&2
+  exit 1
+}
+git_guard_require_pushed_head
+
 # Why: Git exports GIT_DIR, GIT_WORK_TREE, GIT_INDEX_FILE and related variables
 # to hooks. A repo gate whose test fixtures run `git init` or `git commit` in a
 # temp directory then writes into THIS repository instead: on 2026-10-28 a
