@@ -1,17 +1,21 @@
 #Requires -Version 7.1
 <#
 .SYNOPSIS
-Updates known Windows Git SSH wrapper predecessors from an installed git-guard release.
+Installs or updates the Windows Git SSH wrapper from an installed git-guard release.
 .DESCRIPTION
-Default is a read-only plan. Apply changes only the existing JavaScript file,
-preserving its ACL and the legacy CMD launcher. Git configuration is never changed.
+Default is a read-only plan. When neither wrapper file exists, Apply creates both
+(first install; new files inherit the directory ACL). When both exist, Apply changes
+only the existing JavaScript file, preserving its ACL and the legacy CMD launcher.
+One file alone is refused as a partial install. Git configuration is never changed:
+point core.sshCommand at the launcher as a separate, reviewed step.
 See docs/QA_TOOLING.md#optional-windows-git-ssh-adapter and tests/33-windows-ssh-adapter.t.sh.
 .PARAMETER SourceRoot
 Already-materialized git-guard release; defaults to the installed current release.
 .PARAMETER BinDirectory
-Directory containing both existing, known legacy wrapper files.
+Existing directory holding both known wrapper files, or neither (first install).
 .PARAMETER Apply
-Promotes validated source bytes after exclusive target revalidation.
+Promotes validated source bytes after exclusive target revalidation, or creates
+both files with exclusive create-new semantics on first install.
 .EXAMPLE
 ./tools/windows/install-git-ssh-wrapper.ps1
 Shows the planned migration without changing wrappers or Git configuration.
@@ -32,6 +36,57 @@ function Get-WrapperStreamHash {
     $algorithm = [Security.Cryptography.SHA256]::Create()
     try { [Convert]::ToHexString($algorithm.ComputeHash($Stream)) }
     finally { $algorithm.Dispose() }
+}
+
+function Initialize-WrapperFirstInstall {
+    if ($null -ne ('GitGuard.WrapperFirstInstall' -as [type])) { return }
+    Add-Type -TypeDefinition @'
+using System;
+using System.ComponentModel;
+using System.Runtime.InteropServices;
+using Microsoft.Win32.SafeHandles;
+
+namespace GitGuard
+{
+    public static class WrapperFirstInstall
+    {
+        private const uint GenericRead = 0x80000000;
+        private const uint GenericWrite = 0x40000000;
+        private const uint DeleteAccess = 0x00010000;
+        private const uint CreateNewDisposition = 1;
+        private const uint FileAttributeNormal = 0x80;
+        private const int FileDispositionInfo = 4;
+
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, ExactSpelling = true, SetLastError = true)]
+        private static extern SafeFileHandle CreateFileW(string path, uint desiredAccess, uint shareMode,
+            IntPtr securityAttributes, uint creationDisposition, uint flagsAndAttributes, IntPtr templateFile);
+
+        [DllImport("kernel32.dll", ExactSpelling = true, SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool SetFileInformationByHandle(SafeFileHandle handle, int informationClass,
+            ref byte disposition, uint dispositionSize);
+
+        public static SafeFileHandle CreateNew(string path)
+        {
+            // Exclusive sharing blocks writes and replacement while this handle is held.
+            var handle = CreateFileW(path, GenericRead | GenericWrite | DeleteAccess, 0, IntPtr.Zero,
+                CreateNewDisposition, FileAttributeNormal, IntPtr.Zero);
+            if (!handle.IsInvalid) return handle;
+            var error = Marshal.GetLastWin32Error();
+            handle.Dispose();
+            throw new Win32Exception(error, "Could not create wrapper file: " + path);
+        }
+
+        public static void MarkForDeletion(SafeFileHandle handle)
+        {
+            // FILE_DISPOSITION_INFO is a one-byte Windows BOOLEAN.
+            byte delete = 1;
+            if (!SetFileInformationByHandle(handle, FileDispositionInfo, ref delete, 1))
+                throw new Win32Exception(Marshal.GetLastWin32Error());
+        }
+    }
+}
+'@
 }
 
 function Receive-WrapperSyntaxOutput {
@@ -114,6 +169,61 @@ Invoke-WrapperSyntaxCheck -StartInfo $start -TimeoutMilliseconds 10000
 
 $targetCmd = Join-Path $BinDirectory 'git-ssh-wrapper.cmd'
 $targetJs = Join-Path $BinDirectory 'git-ssh-wrapper.js'
+# Get-Item -Force also sees hidden files and dangling links, which Test-Path can miss.
+$present = @(@($targetCmd, $targetJs) | Where-Object { $null -ne (Get-Item -LiteralPath $_ -Force -ErrorAction Ignore) })
+if ($present.Count -eq 0) {
+    # First install: neither file exists. CreateNew fails if another writer creates
+    # either file meanwhile, so nothing that appeared after this check is overwritten.
+    if (-not [IO.Directory]::Exists($BinDirectory)) {
+        throw 'BinDirectory must already exist; first install does not create directories.'
+    }
+    if (-not $Apply) {
+        return [pscustomobject]@{ Status = 'Planned'; Action = 'FirstInstall'; Commit = $commit; SHA256 = $sourceHash }
+    }
+    $launcherBytes = [IO.File]::ReadAllBytes($sourceCmd)
+    if ([Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($launcherBytes)) -ne $launcherHash) {
+        throw 'Materialized launcher changed during first install; refusing.'
+    }
+    Initialize-WrapperFirstInstall
+    $handles = [Collections.Generic.List[Microsoft.Win32.SafeHandles.SafeFileHandle]]::new()
+    $streams = [Collections.Generic.List[IO.FileStream]]::new()
+    try {
+        # JavaScript first. Keep both handles exclusive until their bytes are verified.
+        foreach ($write in @(@($targetJs, $sourceBytes, $sourceHash), @($targetCmd, $launcherBytes, $launcherHash))) {
+            $handle = [GitGuard.WrapperFirstInstall]::CreateNew([IO.Path]::GetFullPath($write[0]))
+            $handles.Add($handle)
+            $stream = [IO.FileStream]::new($handle, [IO.FileAccess]::ReadWrite, 1)
+            $streams.Add($stream)
+            $stream.Write($write[1], 0, $write[1].Length)
+            $stream.Flush($true)
+            $stream.Position = 0
+            if ((Get-WrapperStreamHash -Stream $stream) -ne $write[2]) { throw 'First-install readback failed.' }
+        }
+    } catch {
+        $installFailure = $_.Exception
+        $rollbackErrors = [Collections.Generic.List[Exception]]::new()
+        foreach ($handle in $handles) {
+            try { [GitGuard.WrapperFirstInstall]::MarkForDeletion($handle) }
+            catch { $rollbackErrors.Add($_.Exception) }
+        }
+        if ($rollbackErrors.Count -ne 0) {
+            $rollbackErrors.Insert(0, $installFailure)
+            throw [AggregateException]::new('First install failed and owned-handle rollback was incomplete.', $rollbackErrors)
+        }
+        throw
+    } finally {
+        try {
+            # Release JavaScript before the launcher. A buffer size of one disables buffering.
+            foreach ($stream in $streams) { $stream.Dispose() }
+        } finally {
+            foreach ($handle in $handles) { $handle.Dispose() }
+        }
+    }
+    return [pscustomobject]@{ Status = 'Installed'; Action = 'FirstInstall'; Commit = $commit; SHA256 = $sourceHash }
+}
+if ($present.Count -ne 2) {
+    throw 'Only one wrapper file exists; refusing a partial install. Remove or restore it, then rerun.'
+}
 foreach ($path in @($targetCmd, $targetJs)) {
     $item = Get-Item -LiteralPath $path -Force -ErrorAction Stop
     if ($item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
@@ -132,13 +242,13 @@ try {
     }
     $targetHash = Get-WrapperStreamHash -Stream $jsStream
     if ($targetHash -eq $sourceHash) {
-        return [pscustomobject]@{ Status = 'Current'; Commit = $commit; SHA256 = $sourceHash }
+        return [pscustomobject]@{ Status = 'Current'; Action = 'None'; Commit = $commit; SHA256 = $sourceHash }
     }
     if ($targetHash -notin @($legacyJsHash, $pushBaselineJsHash, $batchBaselineJsHash, $headlessBaselineJsHash, $keepaliveBaselineJsHash)) {
         throw 'Existing JavaScript has unknown bytes; only exact known wrapper predecessors are accepted.'
     }
     if (-not $Apply) {
-        return [pscustomobject]@{ Status = 'Planned'; Commit = $commit; SHA256 = $sourceHash }
+        return [pscustomobject]@{ Status = 'Planned'; Action = 'Upgrade'; Commit = $commit; SHA256 = $sourceHash }
     }
     $jsStream.Position = 0
     $original = [byte[]]::new([int]$jsStream.Length)
@@ -165,7 +275,7 @@ try {
         $jsStream.Flush($true)
         throw
     }
-    [pscustomobject]@{ Status = 'Installed'; Commit = $commit; SHA256 = $sourceHash }
+    [pscustomobject]@{ Status = 'Installed'; Action = 'Upgrade'; Commit = $commit; SHA256 = $sourceHash }
 } finally {
     if ($null -ne $jsStream) { $jsStream.Dispose() }
     if ($null -ne $cmdStream) { $cmdStream.Dispose() }

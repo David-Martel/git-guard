@@ -1507,19 +1507,33 @@ to test the adapter. Then invoke the installed
 
 ```powershell
 $adapter = Join-Path $HOME '.local/share/git-guard/current/tools/windows/install-git-ssh-wrapper.ps1'
-& $adapter         # Read-only plan against the existing ~/bin wrapper pair
+& $adapter         # Read-only plan against the ~/bin wrapper pair (or its absence)
 & $adapter -Apply  # Apply only after reviewing that installed release
 ```
 
-This is an optional migration for existing wrapper consumers. It never writes
+This is an optional install or migration for wrapper consumers. It never writes
 Git configuration, enables an unset `core.sshCommand`, changes the global hook
 installer, registers a service, or starts an SSH connection. The source must be
 an already-materialized release carrying `VERSION` and a full commit marker;
 the marker identifies the release, and is not a cryptographic authenticity check.
 The operator still obtains that release through the normal reviewed/tagged path.
-The script refuses missing wrappers, links, an altered launcher, or JavaScript
-other than the exact known predecessor bytes or its own installed source bytes.
-There is no general replacement of custom or older unrelated wrappers.
+Every result carries `Status` (`Planned`, `Installed`, `Current`) and `Action`
+(`FirstInstall`, `Upgrade`, `None`).
+
+When neither wrapper file exists, the plan reports first install. Apply creates
+the JavaScript and then the launcher using exclusive, create-new handles. It
+keeps those handles through both readbacks. The files inherit the directory ACL.
+On failure, Windows marks only the files owned by the open handles for deletion.
+If that rollback fails, the installer reports the error and leaves the remaining
+files for inspection. It never deletes a file by reopening its name.
+`BinDirectory` must already exist. Pointing `core.sshCommand` at the launcher stays
+a separate step for the operator. Before this, a host with no wrapper failed on the
+missing target and was copied by hand (2026-12-11).
+
+The script refuses a single wrapper file (a partial install), links, an altered
+launcher, or JavaScript other than the exact known predecessor bytes or its own
+installed source bytes. There is no general replacement of custom or older
+unrelated wrappers.
 
 The [CMD launcher](../tools/windows/git-ssh-wrapper.cmd) is byte-identical to the
 observed legacy launcher (SHA256
@@ -1672,11 +1686,27 @@ The tests pass internal short wait budgets to these helpers; public installer
 parameters and environment configuration are unchanged. Linux runs the Node group
 and reports the Windows installer as skipped.
 Neither group qualifies a physical SSH connection or an installed fleet rollout.
-The tests do not inject a write/readback failure into the rollback path or qualify
-all lock-acquisition ordering; those source paths are reviewed, not executed
-fault qualifications.
+The first-install race fixture injects a competing writer immediately before the
+second create. It attempts to write and rename the first file, then creates the
+launcher itself. The installer must reject the second create, roll back its
+JavaScript file and preserve the other writer's launcher bytes. The original
+installer allowed both operations on the first file and then deleted the foreign
+replacement. The fixture exercises native file sharing and rollback on Windows
+without timing or a live SSH configuration. Write/readback failure, failure of
+the native rollback itself and process termination are outside this control.
 
 ### Adapter test review register
+
+For the first-install race selector, independent review remains pending. The
+record uses SHA256 of UTF-8 text with LF endings. The selector starts at the
+first_install_keeps_ownership_through_second_open comment and includes its
+PASS line and closing LF.
+
+| Source | SHA256 |
+| --- | --- |
+| installer | `c19400cd187c37b3d226b7a8c5e698bca86b44105ffa526a4f225f96accb52e7` |
+| 33 test file | `01ad75990239924f8dddefacc27af507853ccbb8bd6ae933a6d4a1099cb16559` |
+| race selector | `b645d273e4d53cc70c75b9f9c892d25c19600851b72b9a147faf657456905d87` |
 
 The review bindings and hashes below are historical snapshots. They do not
 approve the later push-budget or predecessor-upgrade changes; fresh independent
@@ -1746,6 +1776,7 @@ Genuine outside-family review and current-head CI remain separate gates.
 | --- | --- | --- |
 | `interactive_hides_without_restricting_prompt_or_lifetime`, `ci_alone_retains_interactive_options`, `explicit_noninteractive_has_existing_fleet_bounds`, `real_child_roundtrips_arguments_and_exit_status`, `split_pack_command_preserves_git_encoded_fragment`, `combined_remote_shell_paths_are_literal`, `split_remote_shell_paths_are_literal`, `real_child_timeout_is_finite_and_reports_failure`, `spawn_error_and_signal_do_not_become_success` | Child launch/argument/exit and remote-shell contract; weakening admits visible children, split paths, shell execution, broken interactive convenience or unbounded headless children. | Root independent review: KEEP; actual replay `79ef3b`; group SHA256 `7E9ECE45F8158E6B796F25E918C194E98FAFCCF809A5DD2C9B50D3A1524A7646`. Historical `810cab` covered the prior seven-selector group only. |
 | `plan_only_retains_legacy_bytes`, `apply_promotes_validated_source_without_config_or_acl_change`, `idempotent_install_has_no_redundant_backup`, `unknown_launcher_is_preserved_and_refused`, `invalid_javascript_fails_before_target_writes`, `unknown_work_is_preserved_and_refused`, `invalid_release_marker_does_not_touch_targets`, `timeout_cleanup_terminates_real_owned_child`, `held_pipe_drain_is_bounded` | Opt-in migration and target preservation; weakening permits unknown-content replacement, configuration/ACL drift or unbounded validation cleanup. | Root independent review: KEEP; final replay `810cab`; group SHA256 `F2C84516919DC57C980A8CB05D7789AB6846C2530598F1DDF14C27FEA7A471FB`. |
+| `first_install_plan_writes_nothing`, `first_install_apply_creates_both_files_without_config_change`, `partial_install_is_refused_without_writes`, `missing_bin_directory_is_refused_without_creation` | First install on a host with no wrapper; weakening permits a plan that writes, a Git config change, completing a partial install over unknown local state, or creating directories. RED before the change: the plan step failed with "Cannot find path ... fresh-bin\git-ssh-wrapper.cmd". | Pending independent review on the introducing PR. |
 
 Group hashes cover the exact UTF-8 source from each group's `Protects` comment
 through the byte preceding the next group's comment (or EOF for the final group).
