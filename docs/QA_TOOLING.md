@@ -1452,13 +1452,15 @@ The operator still obtains that release through the normal reviewed/tagged path.
 Every result carries `Status` (`Planned`, `Installed`, `Current`) and `Action`
 (`FirstInstall`, `Upgrade`, `None`).
 
-When neither wrapper file exists, the plan reports `FirstInstall` and `-Apply`
-creates the JavaScript and then the launcher with exclusive create-new opens, so a
-file another writer creates meanwhile is never overwritten; the new files inherit
-the directory's ACL, and a failed write removes only the files that run created.
+When neither wrapper file exists, the plan reports first install. Apply creates
+the JavaScript and then the launcher using exclusive, create-new handles. It
+keeps those handles through both readbacks. The files inherit the directory ACL.
+On failure, Windows marks only the files owned by the open handles for deletion.
+If that rollback fails, the installer reports the error and leaves the remaining
+files for inspection. It never deletes a file by reopening its name.
 `BinDirectory` must already exist. Pointing `core.sshCommand` at the launcher stays
 a separate step for the operator. Before this, a host with no wrapper failed on the
-missing target and was copied by hand (dtm-work, 2026-12-11).
+missing target and was copied by hand (2026-12-11).
 
 The script refuses a single wrapper file (a partial install), links, an altered
 launcher, or JavaScript other than the exact known predecessor bytes or its own
@@ -1616,11 +1618,27 @@ The tests pass internal short wait budgets to these helpers; public installer
 parameters and environment configuration are unchanged. Linux runs the Node group
 and reports the Windows installer as skipped.
 Neither group qualifies a physical SSH connection or an installed fleet rollout.
-The tests do not inject a write/readback failure into the rollback path or qualify
-all lock-acquisition ordering; those source paths are reviewed, not executed
-fault qualifications.
+The first-install race fixture injects a competing writer immediately before the
+second create. It attempts to write and rename the first file, then creates the
+launcher itself. The installer must reject the second create, roll back its
+JavaScript file and preserve the other writer's launcher bytes. The original
+installer allowed both operations on the first file and then deleted the foreign
+replacement. The fixture exercises native file sharing and rollback on Windows
+without timing or a live SSH configuration. Write/readback failure, failure of
+the native rollback itself and process termination are outside this control.
 
 ### Adapter test review register
+
+For the first-install race selector, independent review remains pending. The
+record uses SHA256 of UTF-8 text with LF endings. The selector starts at the
+first_install_keeps_ownership_through_second_open comment and includes its
+PASS line and closing LF.
+
+| Source | SHA256 |
+| --- | --- |
+| installer | `c19400cd187c37b3d226b7a8c5e698bca86b44105ffa526a4f225f96accb52e7` |
+| 33 test file | `01ad75990239924f8dddefacc27af507853ccbb8bd6ae933a6d4a1099cb16559` |
+| race selector | `b645d273e4d53cc70c75b9f9c892d25c19600851b72b9a147faf657456905d87` |
 
 The review bindings and hashes below are historical snapshots. They do not
 approve the later push-budget or predecessor-upgrade changes; fresh independent

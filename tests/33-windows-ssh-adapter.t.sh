@@ -502,7 +502,7 @@ $again = & $script -SourceRoot $source -BinDirectory $bin -Apply
 Assert-Equal $again.Status 'Current' 'repeat install'
 Assert-Equal @(Get-ChildItem -LiteralPath $bin).Count 2 'no backup/extra files'
 # first_install_plan_writes_nothing
-# A host with no wrapper at all (dtm-work, 2026-12-11) previously failed on the
+# A host with no wrapper at all (2026-12-11) previously failed on the
 # missing target and needed a hand copy; first install is now a planned action.
 $freshBin = Join-Path $root 'fresh-bin'
 [IO.Directory]::CreateDirectory($freshBin) | Out-Null
@@ -520,6 +520,45 @@ Assert-Equal (Get-FileHash $gitConfig).Hash $configHash 'first install Git confi
 $again = & $script -SourceRoot $source -BinDirectory $freshBin -Apply
 Assert-Equal $again.Status 'Current' 'first install repeat'
 Assert-Equal @(Get-ChildItem -LiteralPath $freshBin).Count 2 'first install no extra files'
+# first_install_keeps_ownership_through_second_open
+# Stop at the second create, after the first representation was verified. The
+# competing writer uses the same Windows filesystem APIs as a separate process.
+$raceBin = Join-Path $root 'race-bin'
+[IO.Directory]::CreateDirectory($raceBin) | Out-Null
+$raceScript = Join-Path $root 'race-installer.ps1'
+$raceText = [IO.File]::ReadAllText($script)
+$raceAnchor = '        foreach ($write in @(@($targetJs, $sourceBytes, $sourceHash), @($targetCmd, $launcherBytes, $launcherHash))) {'
+if ([regex]::Matches($raceText, [regex]::Escape($raceAnchor)).Count -ne 1) {
+    throw 'Expected exactly one first-install create boundary for the race control.'
+}
+$competingWriter = @'
+            if ($write[0] -eq $targetCmd) {
+                $editBlocked = $false
+                $renameBlocked = $false
+                try { [IO.File]::WriteAllText($targetJs, 'foreign JS edit') }
+                catch [IO.IOException] { $editBlocked = $true }
+                try { [IO.File]::Move($targetJs, (Join-Path $BinDirectory 'moved-js')) }
+                catch [IO.IOException] { $renameBlocked = $true }
+                if (-not $renameBlocked) {
+                    [IO.File]::WriteAllText($targetJs, 'foreign replacement JS')
+                }
+                [IO.File]::WriteAllText($targetCmd, 'foreign command launcher')
+                [IO.File]::WriteAllText((Join-Path $BinDirectory 'race-evidence'), "$editBlocked|$renameBlocked")
+            }
+'@
+$raceInsertion = $raceAnchor + [Environment]::NewLine + $competingWriter
+[IO.File]::WriteAllText($raceScript, $raceText.Replace($raceAnchor, $raceInsertion))
+$failure = $null
+try { & $raceScript -SourceRoot $source -BinDirectory $raceBin -Apply | Out-Null }
+catch { $failure = $_.Exception.GetBaseException() }
+if ($null -eq $failure) { throw 'The foreign launcher did not block the installer.' }
+$openCode = if ($failure -is [ComponentModel.Win32Exception]) { $failure.NativeErrorCode } else { $failure.HResult -band 0xffff }
+if ($openCode -notin @(80, 183)) { throw "Expected create-new to report an existing launcher. Got: $failure" }
+Assert-Equal ([IO.File]::ReadAllText((Join-Path $raceBin 'race-evidence'))) 'True|True' 'first install keeps owned JS protected through second open'
+Assert-Equal ([IO.File]::ReadAllText((Join-Path $raceBin 'git-ssh-wrapper.cmd'))) 'foreign command launcher' 'foreign launcher survived rollback'
+Assert-Equal ([IO.File]::Exists((Join-Path $raceBin 'git-ssh-wrapper.js'))) $false 'only the owned JS was rolled back'
+Assert-Equal @(Get-ChildItem -LiteralPath $raceBin).Count 2 'rollback introduced no extra paths'
+'PASS first_install_keeps_ownership_through_second_open'
 # partial_install_is_refused_without_writes
 # One file alone is unknown local state (an interrupted copy or foreign work), not a first install.
 $partialBin = Join-Path $root 'partial-bin'
