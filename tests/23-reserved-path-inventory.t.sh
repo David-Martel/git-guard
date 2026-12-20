@@ -14,8 +14,31 @@
 # blocked commit everywhere.
 # shellcheck shell=sh
 
+# Protects the compiler used to qualify the native inventory. Detects #174's
+# version-shaped action ref and missing compiler pins. Needs POSIX awk and
+# the setup step in .github/workflows/qa.yml. See docs/QA_TOOLING.md.
+gg_inventory_pins() {
+  awk '
+    { sub(/\r$/, "") }
+    $1 == "-" { setup = 0 }
+    $1 == "uses:" && $2 ~ /^dtolnay\/rust-toolchain@/ {
+      count++
+      split($2, ref, "@")
+      setup = (length(ref[2]) == 40 && ref[2] ~ /^[0-9a-f]+$/)
+    }
+    setup && $1 == "toolchain:" && $2 ~ /^[0-9]+\.[0-9]+\.[0-9]+$/ { pinned++ }
+    END { exit !(count == 1 && pinned == 1) }
+  '
+}
+
 t_case_reserved_path_inventory() {
   t_begin "23 read-only Rust reserved-path inventory"
+  gg_inventory_pins < "$GG_ROOT/.github/workflows/qa.yml"
+  t_assert "$?" "the installer SHA and compiler release are pinned independently"
+  sed 's|dtolnay/rust-toolchain@.*|dtolnay/rust-toolchain@1.120.0|' "$GG_ROOT/.github/workflows/qa.yml" | gg_inventory_pins
+  t_expect_rc 1 "$?" "control: a pre-created toolchain branch cannot select the compiler"
+  sed '/^ *toolchain:/d' "$GG_ROOT/.github/workflows/qa.yml" | gg_inventory_pins
+  t_expect_rc 1 "$?" "control: a missing compiler pin is refused"
   case "$(uname -s):$(uname -m)" in
     Linux:x86_64|Linux:aarch64) : ;;
     *) t_skip "native inventory is qualified only for Linux x64/ARM64"; return ;;
