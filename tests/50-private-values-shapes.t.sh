@@ -110,6 +110,19 @@ t_case_private_values_shapes() {
   _pv_stage "$r" routes.txt "x {0..9}{0..9}{0..9}{0..9}{0..9}{0..9}{0..9}{0..9}{0..9} 198.51.100.0/24"
   _pv_scan "$r" "$list"; _pv_expect_block "capped expansion still finds a plain listed value" lab-net 198.51.100.0/24
 
+  # Unlisted host forms should warn even when compression starts at the first
+  # separator. Bare network constants and malformed text must stay quiet.
+  for addr in fd12::1 fc00::7; do
+    _pv_stage "$r" lan.conf "peer [$addr]"
+    _pv_scan "$r" "$list"; _pv_expect_warn "compressed ULA" "private (ULA) IPv6 address" "$addr"
+  done
+  for addr in fe80::1 fe80:0:0:0:1:2:3:4; do
+    _pv_stage "$r" lan.conf "peer $addr%eth0"
+    _pv_scan "$r" "$list"; _pv_expect_warn "link-local host" "IPv6 link-local address with an interface ID" "$addr"
+  done
+  _pv_stage "$r" lan.conf "fc00::/7 fd00::/8 fe80::/10 fe80:0:0:0:0:0:0:0 fd12:3:4"
+  _pv_scan "$r" "$list"; _pv_expect_quiet "network prefixes, zero host and incomplete IPv6"
+
   # --- shape warnings (list present, value not listed) -----------------------
   _pv_stage "$r" lan.conf "gateway 10.20.30.40"
   _pv_scan "$r" "$list"; _pv_expect_warn "RFC 1918 10/8 address" "private IPv4 address" 10.20.30.40

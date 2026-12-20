@@ -744,15 +744,35 @@ gg_pv_match() {
       }
       return ""
     }
+    # Check the number of hextets before classifying the prefix. A single
+    # compression marker replaces at least one group, including just after
+    # the first hextet. Ignore all-zero suffixes used as network constants.
+    function v6host(m,   gap, a, n, i, host) {
+      if (m ~ /:::/ || m ~ /:$/ && m !~ /::$/) return 0
+      gap = index(m, "::")
+      if (gap) {
+        if (index(substr(m, gap + 2), "::")) return 0
+        sub(/::/, ":", m)
+        sub(/:$/, "", m)
+      }
+      n = split(m, a, ":")
+      if (gap ? n >= 8 : n != 8) return 0
+      host = 0
+      for (i = 2; i <= n; i++) {
+        if (!length(a[i]) || length(a[i]) > 4) return 0
+        if (a[i] ~ /[1-9a-f]/) host = 1
+      }
+      return host
+    }
     function v6kind(s,   off, m, pre) {
       off = 0
-      while (match(substr(s, off + 1), /f[c-f][0-9a-f][0-9a-f]:[0-9a-f:]*[0-9a-f]/)) {
+      while (match(substr(s, off + 1), /f[c-e][0-9a-f][0-9a-f]:[0-9a-f:]+/)) {
         m = substr(s, off + RSTART, RLENGTH)
         pre = off + RSTART > 1 ? substr(s, off + RSTART - 1, 1) : ""
-        off = off + RSTART
-        if (pre ~ /[0-9a-z:]/) continue
-        if (m ~ /^f[cd][0-9a-f][0-9a-f]:[0-9a-f]+:/) return "private (ULA) IPv6 address"
-        if (m ~ /^fe[89ab][0-9a-f]::[0-9a-f]+:[0-9a-f]+/) return "IPv6 link-local address with an interface ID"
+        off = off + RSTART + RLENGTH - 1
+        if (pre ~ /[0-9a-z:]/ || !v6host(m)) continue
+        if (m ~ /^f[cd]/) return "private (ULA) IPv6 address"
+        if (m ~ /^fe[89ab]/) return "IPv6 link-local address with an interface ID"
       }
       return ""
     }

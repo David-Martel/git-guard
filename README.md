@@ -170,7 +170,7 @@ never passed on a command line, in the environment, or through a temporary file.
 Where a list exists, added lines that match no entry are also checked for
 private-network **shapes** and get a **warning** (never a block): RFC 1918 and
 CGNAT/tailnet (`100.64.0.0/10`) IPv4, ULA IPv6, link-local IPv6 with an
-interface ID, MAC addresses and `enx`/`wlx` MAC-named interfaces. The warning
+interface ID (including compressed or full host addresses), MAC addresses and `enx`/`wlx` MAC-named interfaces. The warning
 names `path:line` and the kind of value, never the value, and stops at 10
 lines plus a count. Documentation values (RFC 5737, RFC 3849,
 `00:00:5E:00:53:xx`) and the bare network addresses of those ranges do not
