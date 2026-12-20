@@ -2351,6 +2351,19 @@ The [hash-bound review register](WORKFLOW_FORK_GUARD_REVIEW.json) records the ne
 selector groups, failing-first evidence and mutation results. This static test
 does not qualify a deployed runner, dispatch workflows or replace required CI.
 
+## Compiler and installer pins (category 23)
+
+[Native QA](../.github/workflows/qa.yml) qualifies the inventory with Rust 1.100.1
+and rustfmt. Update the compiler explicitly through the `toolchain` input after
+confirming that Rust publishes the release for Linux x64. A branch in the
+installer repository can precede that release. [PR #174](https://github.com/David-Martel/git-guard/pull/174)
+selected such a branch and rustup received HTTP 404 for Rust 1.120.0.
+
+Keep the action pinned to a full commit from
+[upstream master](https://github.com/dtolnay/rust-toolchain#readme).
+Run `sh tests/run.sh reserved_path_inventory` on a Linux filesystem to check
+[both pins and the native fixtures](../tests/23-reserved-path-inventory.t.sh).
+
 ## Push runs are keyed by commit (category 51)
 
 Run `sh tests/run.sh workflow_push_concurrency` to exercise the
