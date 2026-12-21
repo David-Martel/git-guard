@@ -56,7 +56,7 @@
 #
 # Usage:
 #   ./install.sh [--to <tag>] [--store <dir>] [--rules-dir <abs-path>]
-#                [--hooks-link <path>] [--no-git-defaults] [--dry-run]
+#                [--hooks-link <path>] [--no-git-defaults] [--dry-run | --announce-only <agent>]
 #   ./install.sh --dev-symlink [--rules-dir <abs-path>] [--hooks-link <path>] [--dry-run]
 #   ./install.sh --uninstall            # restore the pre-git-guard backup
 #   ./install.sh --status               # delegate to: bin/git-guard status
@@ -88,6 +88,7 @@ UNINSTALL=0
 DEV_SYMLINK=0
 RULES_DIR=""
 TO_TAG=""
+ANNOUNCE_ONLY=""
 WINDOWS_NATIVE_LINKS=0
 WINDOWS_LINK_TRANSACTION=""
 GIT_DEFAULTS=1
@@ -100,6 +101,9 @@ while [ $# -gt 0 ]; do
     --hooks-link) HOME_HOOKS="${2:-}"; shift 2 ;;
     --dev-symlink) DEV_SYMLINK=1; shift ;;
     --dry-run) DRY=1; shift ;;
+    --announce-only)
+      case "${2:-}" in ''|-*|*[!A-Za-z0-9_.-]*) echo 'expected an agent id' >&2; exit 2 ;; esac
+      ANNOUNCE_ONLY="$2"; shift 2 ;;
     --no-git-defaults) GIT_DEFAULTS=0; shift ;;
     --uninstall) UNINSTALL=1; shift ;;
     --status) exec sh "$GG_ROOT/bin/git-guard" status ;;
@@ -107,6 +111,14 @@ while [ $# -gt 0 ]; do
     *) echo "git-guard install: unknown arg '$1'" >&2; exit 2 ;;
   esac
 done
+
+if [ -n "$ANNOUNCE_ONLY" ]; then
+  case "$TO_TAG" in ''|-*|*[!A-Za-z0-9_.-]*) echo 'announcement requires --to <release-tag>' >&2; exit 2 ;; esac
+  if [ "$DRY$UNINSTALL$DEV_SYMLINK" != 000 ]; then
+    echo 'use --announce-only separately from dry-run, uninstall or dev mode' >&2
+    exit 2
+  fi
+fi
 
 run() { if [ "$DRY" = "1" ]; then echo "  DRY: $*"; else eval "$*"; fi }
 ln_symlink() {  # $1 target, $2 linkname — portable, idempotent
@@ -505,11 +517,10 @@ qa_verify_materialized_tree() {
   return 0
 }
 
-materialize_version() {  # $1 = tag; echoes the version dir on success
+materialize_version() {  # $1 = tag, $2 = pinned commit; echoes the version dir on success
   tag="$1"
   ver_dir="$STORE_ROOT/$tag"
-  commit="$(git -C "$GG_ROOT" rev-parse -q --verify "refs/tags/${tag}^{commit}" 2>/dev/null)" \
-    || { echo "git-guard install: tag '$tag' not found in $GG_ROOT (create it first: git -C \"$GG_ROOT\" tag $tag <sha>)" >&2; return 2; }
+  commit="$2"
 
   if [ -d "$ver_dir" ]; then
     if [ -f "$ver_dir/.git-guard-commit" ] && [ "$(cat "$ver_dir/.git-guard-commit" 2>/dev/null)" = "$commit" ]; then
@@ -530,7 +541,7 @@ materialize_version() {  # $1 = tag; echoes the version dir on success
   fi
 
   tmp_dir="$(mktemp -d "$STORE_ROOT/.materializing.XXXXXX")" || { echo "git-guard install: mktemp failed under $STORE_ROOT" >&2; return 2; }
-  if ! (git -C "$GG_ROOT" archive "$tag" | (cd "$tmp_dir" && tar -xf -)); then
+  if ! (git -C "$GG_ROOT" archive "$commit" | (cd "$tmp_dir" && tar -xf -)); then
     echo "git-guard install: 'git archive $tag | tar -x' failed" >&2
     rm -rf "$tmp_dir"; return 2
   fi
@@ -559,6 +570,35 @@ materialize_version() {  # $1 = tag; echoes the version dir on success
   mv "$tmp_dir" "$ver_dir" || { echo "git-guard install: could not move materialized tree into place" >&2; rm -rf "$tmp_dir"; return 2; }
   echo "  materialized: $ver_dir (tag=$tag commit=$commit)" >&2
   printf '%s' "$ver_dir"
+}
+
+# Compare capabilities, not version numbers. An operator may skip releases,
+# roll back, or have a missing baseline. Never execute the candidate hooks.
+notice_rule() {
+  if [ -f "$STORE_ROOT/current/$1" ] && grep -Fq "$2" "$STORE_ROOT/current/$1"; then
+    return 0
+  fi
+  if git -C "$GG_ROOT" grep --no-textconv -Fq -e "$2" "$notice_oid" -- "$1"; then
+    notice_rules="$notice_rules BLOCK $3 ($4)."
+  elif [ "$?" != 1 ]; then
+    echo "git-guard install: cannot inspect $1 at $notice_oid" >&2
+    return 2
+  fi
+}
+
+rollout_notice() {
+  notice_rules=''
+  notice_rule hooks/common/secret_scan.sh 'gg_pv_file=' \
+    'per-host private values on added lines' tests/49-private-values.t.sh || return 2
+  notice_rule hooks/pre-push 'git_guard_require_pushed_head()' \
+    'provider-gated pushes must match HEAD' tests/50-prepush-ref-binding.t.sh || return 2
+  [ -n "$notice_rules" ] || return 0
+  notice="git-guard $TO_TAG at $notice_oid.$notice_rules Test automated pushers against a local bare remote before rollout."
+  printf '%s\n' "$notice" >&2
+  [ -n "$ANNOUNCE_ONLY" ] || return 0
+  timeout 15s agent-bus send --from-agent "$ANNOUNCE_ONLY" --to-agent all \
+    --thread-id machine-hygiene --topic status --tag repo:git-guard --body "$notice" ||
+    { echo 'git-guard install: rollout notice failed. Check timeout and agent-bus before deploying.' >&2; return 2; }
 }
 
 flip_current() {  # $1 = version dir to point `current` at
@@ -626,11 +666,20 @@ else
   fi
   [ -n "$TO_TAG" ] || TO_TAG="v$(cat "$GG_ROOT/VERSION" 2>/dev/null || echo '0.0.0')"
   echo "  mode: versioned install (--to $TO_TAG)"
+  # Resolve once. Even a same-named branch or a moving tag cannot change
+  # which commit is archived, written to the store marker and announced.
+  notice_oid="$(git -C "$GG_ROOT" rev-parse -q --verify "refs/tags/${TO_TAG}^{commit}")" ||
+    { echo "git-guard install: tag '$TO_TAG' not found in $GG_ROOT" >&2; exit 2; }
+  if [ -n "$ANNOUNCE_ONLY" ] || [ "$DRY" = 1 ]; then
+    rollout_notice || exit 2
+    if [ -n "$ANNOUNCE_ONLY" ]; then exit 0; fi
+  fi
   run "mkdir -p \"$STORE_ROOT\""
   if [ "$DRY" = "1" ]; then
     VER_DIR="$STORE_ROOT/$TO_TAG"
   else
-    VER_DIR="$(materialize_version "$TO_TAG")" || exit 2
+    VER_DIR="$(materialize_version "$TO_TAG" "$notice_oid")" || exit 2
+    rollout_notice || exit 2
   fi
   begin_windows_link_transaction || exit 2
   flip_current "$VER_DIR" || exit 2

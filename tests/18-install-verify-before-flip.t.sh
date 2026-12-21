@@ -47,6 +47,62 @@ t_case_install_verify_before_flip() {
     && t_ok "current points at the good version after a clean install" \
     || t_fail "current does not point at $store/$tag_good"
 
+  # Protects automated pushers from unannounced blocking changes in install.sh.
+  # Detects missing, repeated, misrouted and failed notices without a live bus.
+  # Needs a shared tag namespace with the source worktree and the stub below.
+  notice_store="$fake_home/notice"
+  mkdir -p "$notice_store/current/hooks/common" "$fake_home/stubs"
+  : >"$notice_store/current/hooks/pre-push"
+  : >"$notice_store/current/hooks/common/secret_scan.sh"
+  cat >"$fake_home/stubs/agent-bus" <<'STUB'
+#!/bin/sh
+printf '%s\n' "$@" >"$HOME/notice.argv"
+exit "${SEND_RC:-0}"
+STUB
+  chmod +x "$fake_home/stubs/agent-bus" || { t_fail "cannot install stub"; return 1; }
+  notice_install() (
+    HOME="$fake_home" PATH="$fake_home/stubs:$PATH"
+    export HOME PATH
+    [ "$(command -v agent-bus)" = "$fake_home/stubs/agent-bus" ] || exit 3
+    sh "$GG_ROOT/install.sh" --store "$notice_store" --to "$tag_good" "$@"
+  )
+  notice_install --announce-only fixture --to "missing-$$" >"$fake_home/missing" 2>&1
+  t_expect_rc 2 "$?" "a missing tag cannot be announced"
+  notice_install --announce-only '--flag' >"$fake_home/invalid" 2>&1
+  t_expect_rc 2 "$?" "an option cannot be a sender"
+  notice_install --dry-run --announce-only fixture >"$fake_home/conflict" 2>&1
+  t_expect_rc 2 "$?" "dry run cannot send"
+  notice_install --dry-run >"$fake_home/preview" 2>&1
+  t_expect_rc 0 "$?" "preview an upgrade across multiple blocking changes"
+  grep -Fq 'tests/50-prepush-ref-binding.t.sh' "$fake_home/preview" &&
+    grep -Fq 'tests/49-private-values.t.sh' "$fake_home/preview" &&
+    [ ! -e "$fake_home/notice.argv" ] && [ ! -e "$notice_store/$tag_good" ] &&
+    t_ok "preview names both tests without sending or installing" ||
+    t_fail "preview omitted blocking rules or had side effects"
+  SEND_RC=1 notice_install --announce-only fixture >"$fake_home/send-failed" 2>&1
+  t_expect_rc 2 "$?" "failed delivery is actionable"
+  expected_oid="$(git -C "$src" rev-parse "refs/tags/$tag_good^{commit}")"
+  grep -Fq "git-guard $tag_good at $expected_oid." "$fake_home/notice.argv" &&
+    tr '\n' ' ' <"$fake_home/notice.argv" |
+      grep -Fq -- '--from-agent fixture --to-agent all --thread-id machine-hygiene --topic status --tag repo:git-guard --body ' &&
+    grep -Fq 'tests/50-prepush-ref-binding.t.sh' "$fake_home/notice.argv" &&
+    grep -Fq 'tests/49-private-values.t.sh' "$fake_home/notice.argv" &&
+    t_ok "both rules reach the rollout thread" || t_fail "bad rollout notice"
+  cp "$GG_ROOT/hooks/common/secret_scan.sh" "$notice_store/current/hooks/common/"
+  notice_install --announce-only fixture >"$fake_home/send" 2>&1
+  t_expect_rc 0 "$?" "announce an added push rule"
+  grep -Fq 'tests/50-prepush-ref-binding.t.sh' "$fake_home/notice.argv" &&
+    ! grep -Fq 'tests/49-private-values.t.sh' "$fake_home/notice.argv" &&
+    [ ! -e "$notice_store/$tag_good" ] &&
+    t_ok "announce only the new gate and leave the store alone" ||
+    t_fail "notice repeated existing rules or installed the tag"
+  cp "$GG_ROOT/hooks/pre-push" "$notice_store/current/hooks/"
+  rm -f "$fake_home/notice.argv"
+  notice_install --announce-only fixture >"$fake_home/unchanged" 2>&1
+  t_expect_rc 0 "$?" "unchanged gates need no announcement"
+  [ ! -e "$fake_home/notice.argv" ] && t_ok "no repeat for existing gates" ||
+    t_fail "repeated a previous rollout notice"
+
   # --- Case B: a tag whose committed hooks/pre-commit is NOT executable ---
   # git preserves the exec bit through the tree, so `git archive` faithfully
   # reproduces a non-executable pre-commit -- this is what a corrupted/
