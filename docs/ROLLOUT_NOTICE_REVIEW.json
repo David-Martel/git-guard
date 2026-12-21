@@ -1,0 +1,20 @@
+{
+  "schema_version": 1,
+  "source_commit": "3a24920f5c9f744884d5482b014ec34413973d9f",
+  "hash_normalization": "UTF-8 with LF line endings. The selector spans the declaration through the closing brace without a trailing newline.",
+  "source_hashes": {
+    "install.sh": "fb36ee316a26320dddf7d5ce6df540e0c8e3acb752447c75957d909d6b135dad",
+    "tests/18-install-verify-before-flip.t.sh": "58dfcda17f62085342bc88d0b30985666fb01b728b0e17945cb18eebc7d098e8"
+  },
+  "rows": [
+    {
+      "selector": "tests/18-install-verify-before-flip.t.sh::t_case_install_verify_before_flip",
+      "selector_sha256": "31206609df9bdd7606aa5597492508d97eb40550879707b53d962ef0bdc5774c",
+      "reviewer": "codex-gen9-storage",
+      "reviewer_type": "independent-agent",
+      "reviewed_utc_date": "2026-12-21",
+      "disposition": "keep",
+      "review_rationale": "The verified install is the positive control. A stub records both gates across skipped versions and checks the exact recipient, thread and tag commit. The negative cases detect invalid senders, missing tags, conflicting modes, failed delivery and repeat announcements. Archive, marker and notice use one resolved commit."
+    }
+  ]
+}
