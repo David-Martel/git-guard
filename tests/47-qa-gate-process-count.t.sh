@@ -216,7 +216,7 @@ GG_PC_PROBE
   : > "$gg_pc_log"
   (cd "$r" && PATH="$gg_pc_path" QA_DEBUG=0 GIT_GUARD_RULES_DIR="$GG_BUNDLED" \
     QA_SKIP_NUL=1 sh "$GG_ROOT/hooks/common/qa_gate.sh" >"$gg_pc_tmp/off.out" 2>&1); gg_pc_rc=$?
-  if [ "$gg_pc_rc" = 0 ] && ! grep -Eq '^(sg|ast-grep|date) ' "$gg_pc_log"; then
+  if [ "$gg_pc_rc" = 0 ] && [ -f "$gg_pc_log" ] && ! grep -Eq '^(sg|ast-grep|date) ' "$gg_pc_log"; then
     t_ok "disabled scanner skips discovery for staged source"
   else
     t_fail "disabled scanner still probed or quiet timing started"
