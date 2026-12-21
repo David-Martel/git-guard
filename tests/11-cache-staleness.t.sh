@@ -100,3 +100,73 @@ EOS
 
   return 0
 }
+
+_cache_gate() (
+  cd "$ci_repo" || exit 2
+  GIT_GUARD_RULE_CACHE="$ci_cache" GIT_GUARD_RULES_DIR="$ci_src" \
+    sh "$GG_ROOT/hooks/common/qa_gate.sh" >"$1" 2>&1
+)
+
+# Protects: the Rust BLOCK rules on a shared cache hit and during cold starts.
+# Detects: a stamped file in place of rust/, lost rules, a truncated config,
+# or partial validation being accepted as a successful scan.
+# Needs: real ast-grep, git and the isolated static-mut fixture in tests/lib.sh.
+# Breadcrumb: hooks/common/qa_gate.sh qa_refresh_rule_cache and qa_astgrep_run.
+t_case_cache_integrity() {
+  t_begin "11 partial ast-grep caches never silence a BLOCK rule"
+  if ! gg_has_astgrep; then t_skip "cache integrity requires ast-grep"; return 0; fi
+  ci_repo="$(gg_mktemp_repo)" || { t_fail "cannot create cache fixture"; return; }
+  ci_root="$(mktemp -d "$GG_T_TMPROOT/cache-integrity.XXXXXX")" || { t_fail "cannot create cache root"; return; }
+  ci_src="$ci_root/rules"; ci_cache="$ci_root/cache"; ci_log="$ci_root/gate.log"
+  ci_pointer="$ci_cache/.git-guard-generation"
+  mkdir "$ci_cache"
+  printf 'retain\n' > "$ci_cache/unrelated.txt"
+  mkdir -p "$ci_src/rust/panics"
+  cp "$GG_BUNDLED/rust/avoid-static-mut.yml" "$GG_BUNDLED/rust/no-glob-reexport.yml" "$ci_src/rust/"
+  cp "$GG_BUNDLED/rust/panics/unsafe-with-panic.yml" "$ci_src/rust/panics/"
+  gg_write_conf "$ci_repo" rust.fmt=off
+  gg_fixture_static_mut "$ci_repo"
+  (cd "$ci_repo" && git add src/bad.rs) || { t_fail "cannot stage static mut"; return; }
+
+  _cache_gate "$ci_log" & ci_pid=$!
+  _cache_gate "$ci_root/peer.log"; ci_peer=$?
+  wait "$ci_pid"; ci_first=$?
+  if [ "$ci_first:$ci_peer" = 1:1 ] && grep -q "rule 'avoid-static-mut'" "$ci_log" &&
+     grep -q "rule 'avoid-static-mut'" "$ci_root/peer.log"; then
+    t_ok "both concurrent cold scans enforce the staged rule"
+  else t_fail "concurrent cold scans lost a BLOCK diagnostic"; fi
+
+  for ci_fault in directory rule config; do
+    ci_before="$(cat "$ci_pointer")" || { t_fail "missing cache pointer"; return; }
+    ci_dir="$ci_cache/$ci_before"
+    case "$ci_fault" in
+      directory)
+        mv "$ci_dir/rust" "$ci_root/saved-rust" || { t_fail "cannot seed directory fault"; return; }
+        printf 'id: vec-push-in-loop\n' > "$ci_dir/rust"
+        printf 'ruleDirs: []\n' > "$ci_dir/sgconfig.generated.yml" ;;
+      rule) rm "$ci_dir/rust/avoid-static-mut.yml" || { t_fail "cannot seed missing rule"; return; } ;;
+      config) printf 'ruleDirs: []\n' > "$ci_dir/sgconfig.generated.yml" ;;
+    esac
+    _cache_gate "$ci_log"; ci_rc=$?
+    ci_after="$(cat "$ci_pointer")"
+    if [ "$ci_rc" = 1 ] && grep -q "rule 'avoid-static-mut'" "$ci_log" &&
+       [ "$ci_before" != "$ci_after" ] && [ -f "$ci_cache/$ci_after/rust/avoid-static-mut.yml" ]; then
+      t_ok "stamped cache repaired and enforced after $ci_fault fault"
+    else t_fail "missing BLOCK after $ci_fault fault (rc=$ci_rc)"; fi
+  done
+  printf 'fn main() {}\n' > "$ci_repo/src/bad.rs"
+  (cd "$ci_repo" && git add src/bad.rs) || { t_fail "cannot stage clean source"; return; }
+  _cache_gate "$ci_log"; ci_rc=$?
+  if [ "$ci_rc" = 0 ] && ! grep -q 'revalidating' "$ci_log"; then
+    t_ok "clean source passes on a warm cache"
+  else t_fail "warm cache rebuilt or blocked clean code"; fi
+  printf 'not: [valid\n' > "$ci_src/rust/avoid-static-mut.yml"
+  touch -t 200001010000 "$ci_src/rust/avoid-static-mut.yml"
+  _cache_gate "$ci_log"; ci_rc=$?
+  if [ "$ci_rc" = 1 ] && grep -q 'avoid-static-mut.yml' "$ci_log" && [ "$(cat "$ci_pointer")" = "$ci_after" ]; then
+    t_ok "older invalid rule blocks without certifying the other two"
+  else t_fail "incomplete validation passed or remained stamped"; fi
+  if [ "$(cat "$ci_cache/unrelated.txt")" = retain ]; then t_ok "unrelated files stay intact"
+  else t_fail "cache refresh discarded unrelated files"; fi
+  gg_rmrepo "$ci_repo"
+}
