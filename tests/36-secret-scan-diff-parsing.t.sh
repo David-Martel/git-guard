@@ -194,4 +194,43 @@ plain"
   if [ "$_bad" = 0 ]; then t_ok "generated diff-shaped files: $_n of $_n scanned correctly"; fi
 
   gg_rmrepo "$_r"
+
+  # Protects: no process per hunk and exact diagnostics after a gap.
+  # Detects: spawning sed for each header or reading a count or a function
+  # suffix as the line number. Needs: Git and the counting shim in
+  # tests/47-qa-gate-process-count.t.sh. Breadcrumb: hooks/common/secret_scan.sh.
+  _r="$(gg_mktemp_repo)" || { t_fail "cannot create hunk fixture"; return; }
+  _bin="$GG_T_TMPROOT/hunk-bin"; _log="$GG_T_TMPROOT/hunk-starts"
+  gg_pc_shims "$_bin" "$_log" sed
+  PATH="$_bin:$PATH" sed -n '1p' </dev/null
+  if [ "$(gg_pc_count "$_log" sed)" = 1 ]; then t_ok "sed start counter is active"
+  else t_fail "sed start counter is inactive"; fi
+  : > "$_log"
+  if (
+    cd "$_r" || exit 1
+    printf '%s\n' a b c d e f g h i 'func +99' k l > gaps.txt &&
+      git add gaps.txt &&
+      _tree="$(git write-tree)" &&
+      _base="$(git commit-tree "$_tree" -m base)" &&
+      git update-ref HEAD "$_base" &&
+      printf '%s\n' a B c d e f g h i 'func +99' K L > gaps.txt &&
+      git add gaps.txt
+  ); then
+    PATH="$_bin:$PATH" _sd_scan "$_r"
+    if [ "$_sd_rc" = 0 ] && [ "$(gg_pc_count "$_log" sed)" = 0 ]; then
+      t_ok "clean single-line and counted hunks run without sed"
+    else
+      t_fail "clean two-hunk scan (rc=$_sd_rc, sed starts=$(gg_pc_count "$_log" sed))"
+    fi
+    printf '%s\n' a B c d e f g h i 'func +99' K "$_key" > "$_r/gaps.txt"
+    ( cd "$_r" && git add gaps.txt ) || t_fail "cannot stage the hunk control"
+    _sd_scan "$_r"
+    case "$_sd_rc:$_sd_out" in
+      1:*"gaps.txt:12 ("*) t_ok "second hunk reports the exact added line" ;;
+      *) t_fail "expected a block at gaps.txt:12 (rc=$_sd_rc)" ;;
+    esac
+  else
+    t_fail "cannot stage two hunks"
+  fi
+  gg_rmrepo "$_r"
 }
