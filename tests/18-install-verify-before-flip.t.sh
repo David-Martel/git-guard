@@ -57,7 +57,8 @@ t_case_install_verify_before_flip() {
   cat >"$fake_home/stubs/agent-bus" <<'STUB'
 #!/bin/sh
 printf '%s\n' "$@" >"$HOME/notice.argv"
-exit "${SEND_RC:-0}"
+if [ -e "$HOME/reject-notice" ]; then exit 1; fi
+exit 0
 STUB
   chmod +x "$fake_home/stubs/agent-bus" || { t_fail "cannot install stub"; return 1; }
   notice_install() (
@@ -79,8 +80,10 @@ STUB
     [ ! -e "$fake_home/notice.argv" ] && [ ! -e "$notice_store/$tag_good" ] &&
     t_ok "preview names both tests without sending or installing" ||
     t_fail "preview omitted blocking rules or had side effects"
-  SEND_RC=1 notice_install --announce-only fixture >"$fake_home/send-failed" 2>&1
+  : >"$fake_home/reject-notice"
+  notice_install --announce-only fixture >"$fake_home/send-failed" 2>&1
   t_expect_rc 2 "$?" "failed delivery is actionable"
+  rm -f "$fake_home/reject-notice"
   expected_oid="$(git -C "$src" rev-parse "refs/tags/$tag_good^{commit}")"
   grep -Fq "git-guard $tag_good at $expected_oid." "$fake_home/notice.argv" &&
     tr '\n' ' ' <"$fake_home/notice.argv" |
