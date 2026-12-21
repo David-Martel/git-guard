@@ -1,0 +1,29 @@
+{
+  "schema_version": 1,
+  "source_commit": "2027c03dfb6eac4302eaad47d0f8f7dbe8de2665",
+  "hash_normalization": "UTF-8 with LF line endings. The selector spans the declaration through the closing brace without a trailing newline.",
+  "source_hashes": {
+    "hooks/common/qa_gate.sh": "41b45948cbeb128354a061025da7ccec730a9cd7328bbe5352ddc271b07cecfd",
+    "tests/11-cache-staleness.t.sh": "ac3b9a8ead057374516b492301f8d5abd3c139ad61654e264f39944a69fd9e20",
+    "tests/run.sh": "5a53ed23984aa2e254f1ceaa32e3badb0543521b38e96b24071b5c02fdcc8d95",
+    "tests/lib.sh": "c8d1e769031960d5e270edd92bed4183a12698f7e16b28065eac39b0a4f2c176",
+    "tests/08-panic-set.t.sh": "c3adedf026fe147241879f9beb95087ee27bc699b1bc74fec1954373502a8c27"
+  },
+  "rows": [
+    {
+      "selector": "tests/11-cache-staleness.t.sh::t_case_cache_integrity",
+      "selector_sha256": "f42ebe8ef42176b98a0e2b763d116c7cfef17c09f552012bbddb7ae012d9f21a",
+      "reviewer": "codex-gen9-reclaim",
+      "reviewer_type": "independent-agent",
+      "reviewed_utc_date": "2026-12-21",
+      "disposition": "keep",
+      "review_rationale": "Both concurrent cold scans require the actual blocking rule diagnostic. Three damaged caches must be replaced. The older malformed source cannot replace the last pointer, clean code passes without rebuilding and unrelated files survive."
+    }
+  ],
+  "verification": {
+    "command": "sh tests/run.sh cache_staleness cache_integrity panic_set",
+    "platform": "Ubuntu on WSL and Git Bash on Windows with ast-grep 0.51.0",
+    "result": "31 passed on Ubuntu. Cache staleness and integrity on Git Bash passed 11 checks. No skips. An isolated cache with the Gen9 overlay warned on two unsupported PowerShell grammars, blocked static mut and accepted clean Rust on the warm pass.",
+    "negative_controls": "Before the fix, a stamped cache with a regular file replacing rust and an empty ruleDirs list returned success on staged static mut. The initial concurrent cold fixture also lost a BLOCK diagnostic."
+  }
+}

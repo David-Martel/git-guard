@@ -307,7 +307,7 @@ no tool is required. The table shows where each reads its config.
 
 | Tool | Resolution | Its config |
 |---|---|---|
-| sg / ast-grep | `PATH` | generated `qa-rules/sgconfig.generated.yml` → validated rule cache |
+| sg / ast-grep | `PATH` | `qa-rules/.git-guard-generation` selects the directory containing `sgconfig.generated.yml` |
 | ruff | same lookup as mypy (repo `.venv`, main checkout's `.venv`, active venv, `PATH`) | repo `pyproject.toml [tool.ruff]`, else `--select E,F --isolated` |
 | mypy | repo `.venv`, then the main checkout's `.venv` in a linked worktree, active venv (`bin/` or `Scripts/`), then `PATH` | repo `[tool.mypy]`; staged paths filtered by `files` |
 | basedpyright | repo `.venv`, then the main checkout's `.venv` in a linked worktree, active venv (`bin/` or `Scripts/`), then `PATH` | repo `[tool.basedpyright]`; staged paths filtered by `include`/`exclude` |
@@ -389,14 +389,27 @@ files (counted 2026-10-14). `rules-examples/mandate/` is **not** read by this
 cache: those rules belong to the quality mandate scanner (see "Quality mandate"
 below), which loads them itself so that they are never double-reported here.
 
-ast-grep's multi-rule loader (`sg scan -c sgconfig.yml`) is ~20× faster than one
-`sg scan --rule` per file, but a rule that fails its strict parse would poison the
-whole batch. So `qa_gate.sh` maintains a **validated cache** at
-`<install>/hooks/common/qa-rules/` (or `$GIT_GUARD_RULE_CACHE`): each source rule
-is checked with `sg scan --rule <f>` and only copied if it parses. The cache is
-rebuilt automatically when a source `.yml` is newer than the stamp
-`qa-rules/.built-from`, or when the stamp names a different source directory.
-First build costs ~15-30 s once; steady-state commits pay nothing for it.
+The [gate](../hooks/common/qa_gate.sh) builds each validated rule set in a new
+`rules.*` directory under `<install>/hooks/common/qa-rules/` or
+`$GIT_GUARD_RULE_CACHE`. It validates each copied rule against an empty directory
+before publishing the directory name by renaming a small file to
+`.git-guard-generation`. Concurrent cold starts can duplicate validation work.
+Each reader keeps its own directory through autofix and detection, so a competing
+build cannot remove a rule under a running scan. There is no lock to expire.
+
+The old layout allowed a valid stamp beside a file named `rust` where a directory
+should have been. The next reader ignores that layout. A warm read checks the
+source path and modification times, the generated absolute rule directories
+and the names and POSIX `cksum` results of both source and cached rules.
+These checks detect accidental damage and replacements with older timestamps.
+The cache directory must remain trusted. Keep it separate from the rule sources.
+
+An unexpected copy, validation, inventory or publication error blocks the gate.
+Some overlays declare `language: powershell` under `powershell/`. When ast-grep
+rejects that grammar (exit 8 with `SgLang`), the gate warns and omits that rule.
+The Bash rules in the same directory still validate normally. See the
+[cache regression](../tests/11-cache-staleness.t.sh) and its
+[review record](RULE_CACHE_REVIEW.json).
 
 [`qa_astgrep_staged_ids`](../hooks/common/qa_gate.sh) reads source blobs from the
 index and scans them in one batch under their original relative paths. This
@@ -455,8 +468,10 @@ site, then flip the key so it cannot regress.
    bundled `rules-examples/<lang>/`; the cache is derived from it). Validate it
    standalone: `ast-grep scan --rule rules-examples/<lang>/<id>.yml --json=compact <somefile>`,
    and add its failing/passing row to `tests/27-rule-behaviour.t.sh`.
-2. The next commit auto-rebuilds the cache (source is newer). To force now:
-   `rm -rf ~/.git-hooks/common/qa-rules` (rebuilds on next commit).
+2. The next relevant commit rebuilds the cache. For a cold diagnostic run, set
+   `GIT_GUARD_RULE_CACHE` to a fresh, separate directory. The gate leaves older
+   generations and interrupted builds in place. Retire only verified disposable
+   generations after all users of that cache have stopped.
 3. To make a NEW rule BLOCK: add its ruleId to the trio `case` in
    `qa_gate.sh:qa_astgrep_run` (search for `avoid-static-mut`). Keep the block
    set narrow + near-zero-false-positive.
@@ -657,7 +672,7 @@ QA_DEBUG=1 ~/.git-hooks/common/qa_gate.sh   # with files staged
 | Commit blocked, "malformed config line FILE:N" | a `.qa-gate.conf` line has no `=`, an empty key, or a value with a disallowed character | fix that exact line (message quotes it); values limited to `[A-Za-z0-9_,.:/-]` |
 | Commit blocked, "unknown config key FILE:N" | the key is syntactically fine but isn't one git-guard recognizes (typo, or a name from a different tool) | the message lists every valid key; check filename/location too (`.qa-gate.conf` or `.git-guard/qa-gate.conf` at repo root — a file in the wrong place is never loaded at all, so it produces neither error) |
 | `git-guard update --to <tag>` fails with a confusing git error, or "not a git checkout" | ran from an INSTALLED, ARCHIVED release (e.g. `~/.local/share/git-guard/current/bin/git-guard update …`) — it has no `.git` to resolve tags from | run install/update from an actual git-guard clone: `cd ~/dev/repos/git-guard && sh bin/git-guard update --to <tag>` |
-| A rule never fires | excluded from cache (failed validate) or not in a `ruleDirs` lang | validate standalone (§4); check `qa-rules/` |
+| A rule never fires | rule outside selected languages or incompatible grammar | validate standalone (§4) and check the selected generation |
 | Wrong/no language detected | gating is by staged file EXTENSION | ensure the file is staged; check `QA_DEBUG=1` types line |
 
 ---

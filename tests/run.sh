@@ -175,6 +175,7 @@ t_case_native_no_interpreter
 t_case_native_staged_mandate
 t_case_secret_scan
 t_case_cache_staleness
+t_case_cache_integrity
 t_case_powershell
 t_case_python_scope
 t_case_python_worktree_env
