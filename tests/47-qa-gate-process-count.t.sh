@@ -2,7 +2,7 @@
 # Category 47 — the QA gate does the same checks with far fewer processes.
 #
 # Behaviour protected:
-#   - A docs-only commit starts no grep, wc, touch or Python: the
+#   - A quiet docs-only commit starts no scanner, date, grep, wc, touch or Python: the
 #     extension filters run in the shell, the find capability probe runs only
 #     when the ast-grep cache needs it, and the size check is one find.
 #   - Staged JSON (and YAML) files are parsed by ONE interpreter per format,
@@ -174,22 +174,53 @@ x$.sh'
   r="$(gg_mktemp_repo)" || { t_fail "cannot create fixture repository"; return; }
   printf '# notes\n' > "$r/README.md"
   git -C "$r" add README.md
+  # Exercise qa_astgrep_run even on hosts without either CLI. Model an
+  # unrelated sg and an unavailable fallback, then check the debug output.
+  gg_pc_shims "$gg_pc_tmp/probe" "$gg_pc_log" date
+  for gg_pc_cli in sg ast-grep; do
+    cat > "$gg_pc_tmp/probe/$gg_pc_cli" <<GG_PC_PROBE
+#!/bin/sh
+printf '%s %s\n' "$gg_pc_cli" "\$*" >> "$gg_pc_log"
+exit 1
+GG_PC_PROBE
+    chmod +x "$gg_pc_tmp/probe/$gg_pc_cli"
+  done
+  gg_pc_path="$gg_pc_tmp/probe:$gg_pc_tmp/bin:$PATH"
   : > "$gg_pc_log"
-  (cd "$r" && PATH="$gg_pc_tmp/bin:$PATH" GIT_GUARD_RULES_DIR="$GG_BUNDLED" \
+  (cd "$r" && PATH="$gg_pc_path" QA_DEBUG=0 GIT_GUARD_RULES_DIR="$GG_BUNDLED" \
     QA_SKIP_NUL=1 sh "$GG_ROOT/hooks/common/qa_gate.sh" >"$gg_pc_tmp/docs.out" 2>&1); gg_pc_rc=$?
   t_expect_rc 0 "$gg_pc_rc" "docs-only commit passes"
-  gg_pc_grep="$(gg_pc_count "$gg_pc_log" grep)"
   # touch is the find capability probe's own step (`touch -t`), wc the per-file
   # size check. mktemp is not counted: other checks may need a scratch dir.
-  gg_pc_other=$(( $(gg_pc_count "$gg_pc_log" wc) + $(gg_pc_count "$gg_pc_log" touch) +
-    $(gg_pc_count "$gg_pc_log" python) + $(gg_pc_count "$gg_pc_log" python3) ))
-  # The ast-grep identity probe (`sg --version | grep`, then ast-grep's) is the
-  # only grep left on this path; it runs at most twice.
-  if [ "$gg_pc_grep" -le 2 ] && [ "$gg_pc_other" = 0 ]; then
-    t_ok "docs-only commit: $gg_pc_grep grep (ast-grep probe), 0 wc/touch/python"
+  if [ -f "$gg_pc_log" ] && [ ! -s "$gg_pc_log" ]; then
+    t_ok "docs-only commit: no scanner, date, grep, wc, touch, timeout or Python"
   else
-    t_fail "docs-only commit started extra processes (grep=$gg_pc_grep; wc+touch+python=$gg_pc_other; want <=2 and 0)"
+    t_fail "docs-only commit should leave an empty process log"
     sort "$gg_pc_log" | uniq -c >&2
+  fi
+  printf 'const value = 1;\n' > "$r/main.js"
+  git -C "$r" add main.js
+  : > "$gg_pc_log"
+  (cd "$r" && PATH="$gg_pc_path" QA_DEBUG=1 GIT_GUARD_RULES_DIR="$GG_BUNDLED" \
+    QA_SKIP_NUL=1 sh "$GG_ROOT/hooks/common/qa_gate.sh" >"$gg_pc_tmp/debug.out" 2>&1); gg_pc_rc=$?
+  if [ "$gg_pc_rc" = 0 ] && grep -qx 'sg --version' "$gg_pc_log" &&
+    grep -qx 'ast-grep --version' "$gg_pc_log" && [ "$(gg_pc_count "$gg_pc_log" date)" = 2 ] &&
+    grep -q 'ast-grep CLI absent' "$gg_pc_tmp/debug.out" &&
+    grep -q 'total [0-9]*s, result=PASS' "$gg_pc_tmp/debug.out"; then
+    t_ok "debug source commit probes both scanner names and times the gate"
+  else
+    t_fail "debug source commit lost scanner discovery or timing"
+    cat "$gg_pc_log" "$gg_pc_tmp/debug.out" >&2
+  fi
+  printf 'astgrep=off\n' > "$r/.qa-gate.conf"
+  : > "$gg_pc_log"
+  (cd "$r" && PATH="$gg_pc_path" QA_DEBUG=0 GIT_GUARD_RULES_DIR="$GG_BUNDLED" \
+    QA_SKIP_NUL=1 sh "$GG_ROOT/hooks/common/qa_gate.sh" >"$gg_pc_tmp/off.out" 2>&1); gg_pc_rc=$?
+  if [ "$gg_pc_rc" = 0 ] && [ -f "$gg_pc_log" ] && ! grep -Eq '^(sg|ast-grep|date) ' "$gg_pc_log"; then
+    t_ok "disabled scanner skips discovery for staged source"
+  else
+    t_fail "disabled scanner still probed or quiet timing started"
+    cat "$gg_pc_log" "$gg_pc_tmp/off.out" >&2
   fi
   gg_rmrepo "$r"
 

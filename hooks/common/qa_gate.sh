@@ -603,13 +603,6 @@ qa_detect_types() {
 # ast-grep — ONE batched scan over the validated rule cache, classified by
 # ruleId. sg's exit code is 0 even on matches, so we detect via the JSON output.
 # ----------------------------------------------------------------------------
-QA_SG=""
-# NOTE: prefer the `sg` alias ONLY when it is genuinely ast-grep. On Linux,
-# /usr/bin/sg is util-linux's set-group command, which shadows ast-grep and
-# would make the structural scan silently no-op (trio never fires). Validate
-# via `sg --version` before trusting it; otherwise fall back to `ast-grep`.
-if have sg && sg --version 2>/dev/null | grep -qi 'ast-grep'; then QA_SG="sg"
-elif have ast-grep && ast-grep --version 2>/dev/null | grep -qi 'ast-grep'; then QA_SG="ast-grep"; fi
 # The validated rule cache is MACHINE-GLOBAL by default: one directory shared by
 # every repo whose commits this account-wide hook gates. That is deliberate (the
 # rebuild is expensive, so it should be amortised), but it makes the cache a
@@ -921,10 +914,14 @@ qa_astgrep_autofix() {
 qa_astgrep_run() {
   master="$(qa_cfg astgrep warn)"
   [ "$master" = "off" ] && { qa_dbg "astgrep off"; return 0; }
-  [ -n "$QA_SG" ] || { qa_dbg "ast-grep CLI absent"; return 0; }
 
   files="$(qa_staged_match '\.(rs|cs|ps1|py|ts|tsx|js|jsx|sh|bash|json)$')"
   [ -n "$files" ] || { qa_dbg "no ast-grep-relevant staged files"; return 0; }
+  # Probe only when a scan is due. Linux /usr/bin/sg can be the unrelated
+  # set-group command, so keep the identity check for both executable names.
+  if have sg && sg --version 2>/dev/null | grep -qi 'ast-grep'; then QA_SG="sg"
+  elif have ast-grep && ast-grep --version 2>/dev/null | grep -qi 'ast-grep'; then QA_SG="ast-grep"
+  else qa_dbg "ast-grep CLI absent"; return 0; fi
   # shellcheck disable=SC2086  # split on newlines only (qa_ifs_lines), names stay whole
   qa_ifs_lines; set -- $files; qa_ifs_restore
   qa_dbg "ast-grep batched scan on: $*"
@@ -1698,9 +1695,8 @@ qa_main() {
 
   if [ "$QA_DEBUG" = "1" ]; then
     printf 'qa-gate[debug] repo=%s types="%s" repo_conf=%s\n' "$REPO_ROOT" "$(qa_detect_types)" "${QA_REPO_CONF:-<none>}" >&2
+    start_total=$(date +%s 2>/dev/null || echo 0)
   fi
-
-  start_total=$(date +%s 2>/dev/null || echo 0)
 
   # nul-cleanup first (filesystem hygiene, language-agnostic).
   qa_check_nul

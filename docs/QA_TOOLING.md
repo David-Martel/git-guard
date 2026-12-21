@@ -73,6 +73,19 @@ pending independent review. SHA-256 of the test file is
 SHA-256 of the hook is
 `8f82d6d3c7732b9db572cf4562ea6d374e7aa431a4cde9412a58593296e04aad`.
 
+### Scanner startup and debug timing
+
+The [QA gate](../hooks/common/qa_gate.sh) checks the scanner identity only
+when ast-grep is enabled and at least one staged path matches its file types.
+It still checks `sg --version` before trusting that name and falls back to
+`ast-grep` because Linux also ships an unrelated `sg`. Set `QA_DEBUG=1`
+to time the gate and see why it skipped a scan.
+
+Run `sh tests/run.sh qa_gate_process_count` to check the
+[process log](../tests/47-qa-gate-process-count.t.sh) for a README-only
+commit, an enabled source scan with both names unavailable, and a disabled
+scan. The [review record](QA_PROBE_REVIEW.json) includes Git Bash timings.
+
 ### Hunk line numbers in the secret scan
 
 The [scanner](../hooks/common/secret_scan.sh) reads the new line number
@@ -486,8 +499,7 @@ site, then flip the key so it cannot regress.
 → global `~/.git-hooks/common/qa-gate.conf` → built-in defaults.
 
 **Format:** flat `key=value`, one per line, `#` comments, no sections, no
-quotes. Parsed by a **pure-builtin** reader in `qa_gate.sh` (zero subprocess
-spawns — this is why docs-only commits are ~200ms, not 4.8s). Dotted keys map
+quotes. The reader in `qa_gate.sh` uses only shell builtins. Dotted keys map
 internally (`python.ruff_check` → `qacfg_python_ruff_check`).
 
 **Per-check values:** `block` (refuse commit) | `warn` (print, proceed) | `off`
