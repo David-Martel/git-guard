@@ -533,7 +533,11 @@ while IFS= read -r diffline; do
       ;;
     ?:"@@ "*)
       # Hunk header: @@ -old,cnt +new,cnt @@ ...  Extract the new-file start.
-      newpart="$(printf '%s' "$diffline" | sed -E 's/^@@ [^+]*\+([0-9]+).*/\1/')"
+      # Keep the digits after the first +, before the optional count or
+      # space. A function suffix may contain more + signs. Avoid a pipeline
+      # per hunk on Git Bash, including in the pre-push history scan.
+      newpart=${diffline#*+}
+      newpart=${newpart%%[!0-9]*}
       case "$newpart" in
         ''|*[!0-9]*) new_lineno=0 ;;
         *) new_lineno="$newpart" ;;

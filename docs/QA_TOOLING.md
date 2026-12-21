@@ -73,6 +73,21 @@ pending independent review. SHA-256 of the test file is
 SHA-256 of the hook is
 `8f82d6d3c7732b9db572cf4562ea6d374e7aa431a4cde9412a58593296e04aad`.
 
+### Hunk line numbers in the secret scan
+
+The [scanner](../hooks/common/secret_scan.sh) reads the new line number
+from each Git hunk header in the shell. It uses the first plus sign and the
+digits immediately after it. This handles both `+2` and `+11,2` and ignores
+numbers in trailing function names. Both staged and pre-push scans use this
+parser. The matcher and the order in which it checks lines stay the same.
+
+Run `sh tests/run.sh secret_scan_diff_parsing` to check the
+[two-hunk fixture](../tests/36-secret-scan-diff-parsing.t.sh). It counts
+`sed` starts on a clean diff and then verifies the diagnostic at line 12.
+The [review record](SECRET_SCAN_HUNK_REVIEW.json) includes the measured
+Git Bash timings. Process counts make the regression check independent
+of host load.
+
 ### Pushed-range history traversal
 
 The [pre-push hook](../hooks/pre-push) reads up to 501 commits in the
