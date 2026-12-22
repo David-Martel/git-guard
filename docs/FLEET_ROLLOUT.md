@@ -23,6 +23,43 @@ git fetch --tags
 sh install.sh --to v<version>          # or: sh bin/git-guard update --to v<version>
 ```
 
+### Warn before switching blocking rules
+
+The rollout operator checks the signed tag from a trusted clone on a host
+with the oldest deployed baseline. The hygiene timer only refreshes checkouts.
+Run the [installer](../install.sh) preview first. Check the local tag signer
+against fleet policy and the printed commit against the intended release.
+For a fleet change, send **once** from that baseline using your own bus ID.
+
+```sh
+git verify-tag "$tag" &&
+  sh install.sh --to "$tag" --dry-run &&
+  sh install.sh --to "$tag" --announce-only "$agent"
+```
+
+Preview and normal installs print newly detected gates locally. Only
+`--announce-only` sends to `machine-hygiene`. It never installs. It needs
+`agent-bus` and GNU `timeout` on PATH for delivery. Stop rollout on a
+nonzero result. With identical gates it exits successfully without sending.
+An absent baseline counts as having neither gate. Use a separate normal
+install after checking affected automation.
+
+The detector compares hook markers in the tag with the installed files.
+It covers [private values](../tests/49-private-values.t.sh) and
+[pushed commit binding](../tests/50-prepush-ref-binding.t.sh) even across
+skipped releases. Register new blocks in `rollout_notice` and extend
+[the installer test](../tests/18-install-verify-before-flip.t.sh).
+Review other behavior changes in the release diff.
+
+For relays, mirrors and release automation, use a disposable clone and local
+bare remote with the candidate hooks. Run the real refspec with
+`git push --dry-run`. Require the provider to record the pushed SHA when it
+is checked out. With a synthetic merge of the same tree checked out, require
+the specific Git Guard refusal, no provider invocation and unchanged remote
+refs. Qualify the actual commit in a separate checkout when necessary.
+
+### Host installation details
+
 - On Git Bash for Windows the installer needs native symlinks (Developer Mode or
   the symlink privilege) and PowerShell 7. It refuses rather than copy.
 - A real (non-link) `~/.git-hooks` is moved aside, never deleted. It goes to

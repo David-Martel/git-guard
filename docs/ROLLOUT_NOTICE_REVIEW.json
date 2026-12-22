@@ -1,0 +1,20 @@
+{
+  "schema_version": 1,
+  "source_commit": "8aa5492486369f43ac83e3f9a75a2bad4fabc472",
+  "hash_normalization": "UTF-8 with LF line endings. The selector spans the declaration through the closing brace without a trailing newline.",
+  "source_hashes": {
+    "install.sh": "fb36ee316a26320dddf7d5ce6df540e0c8e3acb752447c75957d909d6b135dad",
+    "tests/18-install-verify-before-flip.t.sh": "d48414bafd5ffa2267603f1aedbbb419633737937355c10a58a3a3c0863520d1"
+  },
+  "rows": [
+    {
+      "selector": "tests/18-install-verify-before-flip.t.sh::t_case_install_verify_before_flip",
+      "selector_sha256": "8b141a880232a87213fe2668e095278fbe13ce0d8f37d1ac1052f0ee0c79d307",
+      "reviewer": "codex-gen9-storage",
+      "reviewer_type": "independent-agent",
+      "reviewed_utc_date": "2026-12-21",
+      "disposition": "keep",
+      "review_rationale": "The verified install is the positive control. Only the fixture marker triggers failed delivery, so inherited SEND_RC cannot break the next successful send. A stub records both gates across skipped versions and checks the exact recipient, thread and tag commit. The negative cases detect invalid senders, missing tags, conflicting modes, failed delivery and repeat announcements. Archive, marker and notice use one resolved commit."
+    }
+  ]
+}
