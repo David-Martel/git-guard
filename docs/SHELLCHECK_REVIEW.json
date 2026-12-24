@@ -1,0 +1,28 @@
+{
+  "schema_version": 1,
+  "source_commit": "836c827053c765d1dd7026e24236ca0a7268c012",
+  "hash_normalization": "UTF-8 with LF. The selector starts at the six spaces before the step name and ends at the last command, without the trailing newline.",
+  "source_hashes": {
+    ".github/workflows/qa.yml": "a446695bef2d3780df86dea89936d2e96c2363750a58308e7f034c0930125d4a"
+  },
+  "rows": [
+    {
+      "selector": ".github/workflows/qa.yml::self-test-native::shellcheck the engine + hooks + runner + tests",
+      "selector_sha256": "67bdbbe6da67c76b80e498bf83cde551f1ff4e553a4b55d1b61147ea47b6df02",
+      "reviewer": "codex-gitguard-accel",
+      "reviewer_type": "independent-agent",
+      "reviewed_utc_date": "2026-12-24",
+      "disposition": "keep",
+      "review_rationale": "Input expansion covers all 89 existing files and adds fleet_policy.sh and qa_python.sh. Independent early and late failure probes propagated through GNU xargs. An extra helper with whitespace stayed a single argument."
+    }
+  ],
+  "measurements": {
+    "environment": "MS01 Linux, ShellCheck 0.11.0, one run per case on an active host. Wall time is indicative only. The step runs ahead of compiler setup and full tests.",
+    "original_clean_seconds": 37.18,
+    "updated_clean_seconds": 21.118,
+    "original_mutation_seconds": 40.894,
+    "updated_mutation_seconds": 19.825,
+    "method": "From a disposable checkout run the exact native ShellCheck block. Repeat with a malformed conditional appended to hygiene.sh, fleet_policy.sh, qa_python.sh and a new helper. Require a nonzero exit and a diagnostic for each file. See docs/QA_TOOLING.md.",
+    "result": "The original block flagged hygiene.sh and missed fleet_policy.sh. The updated block ran clean on real sources, then returned 123 and named all four mutations, including new probe.sh."
+  }
+}
