@@ -1,0 +1,39 @@
+{
+  "schema_version": 1,
+  "source_commit": "6670d264f645960732dadd4b18bda07048b7783c",
+  "hash_normalization": "UTF-8 with LF. The selector spans RUN node_major= through npm cache clean --force, without its trailing newline.",
+  "source_hashes": {
+    "docker/Dockerfile": "d5bbfdba9e1584514c3cc07f0508fee4558e02c98beee7ab904b271c96973b17"
+  },
+  "rows": [
+    {
+      "selector": "docker/Dockerfile::RUN node_major=",
+      "selector_sha256": "89fba913d94faa9e8155dd672e19f4fd021b8c659c8a533515784b9af48126f6",
+      "reviewer": "codex-gitguard-accel",
+      "reviewer_type": "independent-agent",
+      "reviewed_utc_date": "2026-12-24",
+      "disposition": "keep",
+      "review_rationale": "The Debian-only build provides Node 18.20.4 and fails the Node 22 check. The candidate reports Node 22.24.0, npm 10.9.9 and ast-grep 0.39.5. A deliberate major mismatch (99) fails. Running ast-grep catches platform packages that npm installed but cannot launch. Independent shell controls preserved exit 8 from Node and exit 9 from ast-grep even with the correct text on stdout. A Docker build with an injected exit 9 reproduced the failure before cleanup."
+    }
+  ],
+  "measurements": {
+    "environment": "Docker Desktop Linux x86_64 on Windows. Build each Dockerfile through the apt layer from stdin with docker build --no-cache --progress=plain --output=type=cacheonly - and append RUN git --version && node -v && npm -v && shellcheck --version && dpkg-query -W | wc -l. Compare the apt layer, excluding pulls, the probe, uv, the CLI and the test suite. Base image layers can already be present.",
+    "order": [
+      "candidate",
+      "baseline",
+      "baseline",
+      "candidate"
+    ],
+    "baseline_apt_seconds": [
+      31.6,
+      32.2
+    ],
+    "candidate_apt_seconds": [
+      10.2,
+      10.4
+    ],
+    "baseline_apt_new_packages": 415,
+    "candidate_apt_new_packages": 54,
+    "reference": "README.md describes the full image build. Compare the Versions step of .github/workflows/qa.yml with the native setup-node major when updating."
+  }
+}
