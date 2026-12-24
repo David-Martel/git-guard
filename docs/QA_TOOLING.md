@@ -385,6 +385,13 @@ no tool is required. The table shows where each reads its config.
 | clang-format | `PATH` | repo `.clang-format` (skips vendored trees when absent) |
 | Reserved-path inventory | bundled Rust source + `rustc` on Linux x64/ARM64; physical POSIX scan otherwise | external `NUKENUL_BIN` is never executed |
 
+[Native CI](../.github/workflows/qa.yml) checks the shipped hook entrypoints
+and non-hidden `.sh` files directly in `hooks/common`, `tools` and `tests` before
+installing Rust. Two ShellCheck workers process batches of up to twelve paths.
+NUL separators preserve whitespace. Any failed batch fails the step. This
+keeps newly added helpers in scope without maintaining a second file list.
+See the [coverage controls and timing samples](SHELLCHECK_REVIEW.json).
+
 A blocking mypy that fails shows its first 20 lines of output. When the only mypy
 found is a `PATH` install and it cannot load the project's configuration (for
 example `Error importing plugin 'pydantic.mypy'`), the gate reports the missing
