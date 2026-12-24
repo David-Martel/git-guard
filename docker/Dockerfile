@@ -19,11 +19,12 @@
 #   docker run --rm -v "$PWD:/work" -v "$RULES:/rules:ro" \
 #       -e GIT_GUARD_RULES_DIR=/rules -w /work git-guard:local verify
 #
-# Pinned base for reproducibility; bump deliberately.
-FROM debian:bookworm-slim
+# Match actions/setup-node in .github/workflows/qa.yml. The disposable CI
+# engine rebuilds from scratch, so use the Bookworm image with npm included.
+FROM node:22-bookworm-slim
 
 # Tool versions are pinned to "reasonable" floors; apt pins to the bookworm
-# channel, the npm CLI is pinned exactly. uv installs ruff into a venv-free
+# channel, the ast-grep CLI is pinned exactly. uv installs ruff into a venv-free
 # global location so `ruff` is on PATH.
 ARG ASTGREP_VERSION=0.39.5
 ENV DEBIAN_FRONTEND=noninteractive \
@@ -32,8 +33,7 @@ ENV DEBIAN_FRONTEND=noninteractive \
 
 # Core OS toolchain: git, a POSIX sh (dash is /bin/sh on Debian) + bash,
 # shellcheck, jq, openssh-client (ssh-keygen: SSH commit signing and the
-# identity suite's throwaway keys), python3, ca-certs, curl (for uv), and
-# nodejs/npm for the ast-grep CLI. --no-install-recommends keeps the image lean.
+# identity suite's throwaway keys), python3, ca-certs and curl (for uv).
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \
         ca-certificates \
@@ -45,8 +45,6 @@ RUN apt-get update \
         openssh-client \
         python3 \
         python3-yaml \
-        nodejs \
-        npm \
  && rm -rf /var/lib/apt/lists/* \
  # The gate calls `python` (not `python3`) for JSON/YAML validation; Debian ships
  # only python3, so provide a `python` shim on PATH for the toolchain image.
@@ -57,8 +55,13 @@ RUN curl -LsSf https://astral.sh/uv/install.sh | sh \
  && /root/.local/bin/uv tool install "ruff" \
  && ln -sf /root/.local/share/uv/tools/ruff/bin/ruff /usr/local/bin/ruff || true
 
-# ast-grep CLI (provides both `ast-grep` and `sg`). Pinned via npm.
-RUN npm install -g "@ast-grep/cli@${ASTGREP_VERSION}" \
+# Match the native QA job's Node major. Check the installed CLI itself so a
+# missing platform binary or a different version fails during the build.
+RUN node_major="$(node -p 'process.versions.node.split(".")[0]')" \
+ && test "$node_major" = 22 \
+ && npm install -g "@ast-grep/cli@${ASTGREP_VERSION}" \
+ && cli_version="$(ast-grep --version)" \
+ && test "$cli_version" = "ast-grep ${ASTGREP_VERSION}" \
  && npm cache clean --force
 
 # Ship git-guard itself inside the image at /opt/git-guard so the container is

@@ -448,8 +448,12 @@ WSL is tried (`wsl.exe bash …`); otherwise the local POSIX shell runs it. The
 chosen backend is printed to stderr. Build the image directly with
 `docker build -t git-guard:local -f docker/Dockerfile .`.
 
-Manual self-hosted QA (`.github/workflows/qa.yml`) runs the SAME image in `self-test-docker` and
-keeps a `self-test-native` fallback job with the identical assertions.
+The [self-hosted QA workflow](.github/workflows/qa.yml) runs this image in
+`self-test-docker` alongside `self-test-native`. The [Dockerfile](docker/Dockerfile)
+uses the slim Node 22 Bookworm image to match the native job without installing
+Debian's npm dependency tree on each clean build. The image build checks the
+Node major and runs the pinned ast-grep executable. When changing the toolchain,
+update both jobs together and repeat the [cold-build checks](docs/IMAGE_TOOLCHAIN_REVIEW.json).
 
 ## License
 
