@@ -1,0 +1,83 @@
+{
+  "schema_version": 1,
+  "source_commit": "805f5b2ddec98d3838402d6b424961627062e59d",
+  "hash_normalization": "UTF-8 with LF. The selector spans the function declaration through its closing brace without the trailing newline.",
+  "source_hashes": {
+    "hooks/common/secret_scan.sh": "e29a29805515360effd5706cec912880df66926d21508add62de2f35d8b72ff4",
+    "tests/49-private-values.t.sh": "c61bfde639ff5157ada55f44e27bbb41776913d87b757d686b2f561cde8e4ec5"
+  },
+  "rows": [
+    {
+      "selector": "tests/49-private-values.t.sh::t_case_private_values",
+      "selector_sha256": "163fa8d12e2e53a9d2501ffecf8b6c0d0634787a6c407e2cf9af61d1daf8660e",
+      "reviewer": "codex-matcher-review",
+      "reviewer_type": "independent-agent",
+      "reviewed_utc_date": "2026-12-24",
+      "disposition": "keep",
+      "review_rationale": "The real matcher checks one candidate and preserves the two distinct locations. Removing cache eviction drops the 523-record fixture from three boundary checks to two. Numeric strings, long lines, label priority and diagnostics were checked. The independent differential check matched 530 synthetic records and rejected a truncated spool."
+    }
+  ],
+  "measurements": {
+    "environment": "Git Bash 5.3.15, Windows 11, three elapsed times in seconds per variant. Synthetic fixture only. No timing threshold in CI.",
+    "baseline": "805f5b2",
+    "matcher": {
+      "records": 12000,
+      "entries": 512,
+      "positive_controls": 12,
+      "unique_baseline": [
+        4.883,
+        5.372,
+        5.167
+      ],
+      "unique_candidate": [
+        1.104,
+        1.219,
+        1.168
+      ],
+      "repeated_baseline": [
+        5.446,
+        4.819,
+        5.628
+      ],
+      "repeated_candidate": [
+        0.117,
+        0.108,
+        0.103
+      ]
+    },
+    "pre_commit": {
+      "records": 6000,
+      "entries": 512,
+      "order": [
+        "base",
+        "candidate",
+        "candidate",
+        "base",
+        "base",
+        "candidate"
+      ],
+      "unique_baseline": [
+        7.61,
+        7.28,
+        7.23
+      ],
+      "unique_candidate": [
+        5.518,
+        5.627,
+        4.966
+      ],
+      "repeated_baseline": [
+        7.268,
+        6.805,
+        6.558
+      ],
+      "repeated_candidate": [
+        4.736,
+        4.618,
+        4.379
+      ],
+      "control": "Both blocked fixture-512 on line 6001."
+    },
+    "procedure": "See QA_TOOLING.md under Reusing private-value matches."
+  }
+}

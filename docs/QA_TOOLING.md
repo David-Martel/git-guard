@@ -101,6 +101,35 @@ The [review record](SECRET_SCAN_HUNK_REVIEW.json) includes the measured
 Git Bash timings. Process counts make the regression check independent
 of host load.
 
+### Reusing private-value matches
+
+The [private-value matcher](../hooks/common/secret_scan.sh) checks for the
+first literal occurrence before it examines word boundaries. If a boundary
+fails, the search resumes one character later to allow overlapping matches.
+It checks the original line before brace expansions and retains list order.
+
+One awk process reads one list. For up to 512 distinct lowercased lines of
+at most 256 characters, it remembers the winning list index or a miss. It
+clears the table before admitting the next distinct line. Longer lines take
+the full path. A new invocation always reads the list again. Each occurrence
+still counts toward the spool check and receives its own path, line, commit
+and warning or block. No decision is written to disk or reused across pushes.
+
+Run `sh tests/run.sh private_values private_values_shapes` to exercise the
+[cost and eviction controls](../tests/49-private-values.t.sh) and
+[address variants](../tests/50-private-values-shapes.t.sh). The
+[review and timings](PRIVATE_MATCH_REVIEW.json) separate matcher cost from
+the full pre-commit path. To reproduce the latter, stage a synthetic text
+file of 6,000 lines in a new test repository with bundled rules. Use
+`coefficient[i] = (float) frequencies[j] / sample_rate;` with four leading
+spaces and replace the first index with the row number or its remainder
+modulo 100. Point the fixture at 512 tab-separated labels and literals from
+`fixture-1` and `item-000001` through `fixture-512` and `item-000512`.
+Time both pre-commit scripts in the recorded order. Append the last literal,
+stage again and verify that both scripts block line 6,001. The matcher-only
+run doubles the rows and substitutes the last literal every thousandth row.
+The speedup depends on line reuse and list size.
+
 ### Pushed-range history traversal
 
 The [pre-push hook](../hooks/pre-push) reads up to 501 commits in the

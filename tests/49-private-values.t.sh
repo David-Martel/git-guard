@@ -108,6 +108,68 @@ t_case_private_values() {
   r="$(gg_mktemp_repo)" || { t_fail "fixture repo"; return 1; }
   list="$r.list"; _pv_list "$list"
 
+  # Protects the per-line cost of the private-values pass on large diffs.
+  # Detects a full boundary walk on absent literals. The real awk program
+  # must still call hit for a present literal and report the first list
+  # label, even when an earlier occurrence is inside a longer token.
+  # Needs POSIX awk and the synthetic list below. No host values are used.
+  # Breadcrumb: hooks/common/secret_scan.sh gg_pv_match, docs/QA_TOOLING.md.
+  _pv_prog=$(awk '
+    /^  GG_PV_FILE=.* awk / { body = 1; next }
+    /"\$gg_pv_added"$/ { body = 0 }
+    body { print; if (/^    function hit\(/) print "      print \"boundary-probe\"" }
+  ' "$GG_ROOT/hooks/common/secret_scan.sh")
+  _pv_many="$r.many"
+  awk 'BEGIN {
+    for (i = 1; i <= 128; i++) printf "fixture-%d\titem-%06d\n", i, i
+  }' > "$_pv_many"
+  # The same normalized content must reuse the decision but report both
+  # locations. Reusing a diagnostic would misattribute the second hit.
+  _pv_profile=$(printf '\tfixture\t1\tordinary text\n\tfixture\t2\tITEM-000128x item-000128\n\tother\t9\titem-000128x ITEM-000128\n' |
+    GG_PV_FILE="$_pv_many" GG_PV_LINES=3 awk "$_pv_prog")
+  _pv_status=$?
+  _pv_calls=$(printf '%s\n' "$_pv_profile" | grep -c '^boundary-probe$')
+  case "$_pv_status:$_pv_calls:$_pv_profile" in
+    0:1:*"fixture:2 (fixture-128)."*"other:9 (fixture-128)."*) t_ok "one boundary walk, two locations" ;;
+    *) t_fail "boundary probes for one candidate (rc=$_pv_status, calls=$_pv_calls, expected 1)" ;;
+  esac
+
+  _pv_stage "$r" fixture "item-000128 item-000004"
+  _pv_scan "$r" "$_pv_many"; _pv_expect_block "first listed match wins over text order" fixture-4 item-000004
+
+  # Distinct numeric strings, eviction and long lines must not share a
+  # decision. A full scan still sees the last hit after the cache fills.
+  printf 'padded\t00042\n' >> "$_pv_many"
+  _pv_stage "$r" fixture "42\n00042"
+  _pv_scan "$r" "$_pv_many"
+  case "$_pv_rc:$_pv_out" in
+    *"fixture:1 "*) t_fail "numeric text conflated" ;;
+    1:*"fixture:2 (padded)."*) t_ok "numeric text stays distinct" ;;
+    *) t_fail "missing padded numeric match" ;;
+  esac
+  awk 'BEGIN {
+    print "item-000004"
+    for (i = 1; i <= 520; i++) print "unique row " i
+    printf "%0300d item-000004\n", 0
+    print "item-000004"
+  }' > "$r/fixture"
+  (cd "$r" && git add -- fixture) || t_fail "stage eviction fixture"
+  _pv_scan "$r" "$_pv_many"
+  case "$_pv_rc:$_pv_out" in
+    1:*"fixture:1 (fixture-4)."*"fixture:522 (fixture-4)."*"fixture:523 (fixture-4)."*)
+      t_ok "long and evicted lines still block" ;;
+    *) t_fail "long or evicted line was lost" ;;
+  esac
+  # An unbounded cache would return the right label but perform only two
+  # walks. The repeated short line must cost a third walk after eviction.
+  _pv_profile=$(awk '{ printf "\tfixture\t%d\t%s\n", NR, $0 }' "$r/fixture" |
+    GG_PV_FILE="$_pv_many" GG_PV_LINES=523 awk "$_pv_prog")
+  _pv_status=$?
+  _pv_calls=$(printf '%s\n' "$_pv_profile" | grep -c '^boundary-probe$')
+  if [ "$_pv_status" = 0 ] && [ "$_pv_calls" = 3 ]; then
+    t_ok "the bounded cache discarded the first decision"
+  else t_fail "eviction probe (rc=$_pv_status, calls=$_pv_calls, expected 3)"; fi
+
   # --- positive cases -------------------------------------------------------
   _pv_stage "$r" gw.conf "gateway = $_pv_ip"
   case "$(cat "$r/gw.conf")" in *"$_pv_ip"*) t_ok "control: fixture line carries the listed IP" ;;
