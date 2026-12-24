@@ -1,0 +1,42 @@
+{
+  "schema_version": 1,
+  "source_commit": "836c827053c765d1dd7026e24236ca0a7268c012",
+  "hash_normalization": "UTF-8 with LF. The selector spans the function declaration through its closing brace without the trailing newline.",
+  "source_hashes": {
+    "hooks/pre-push": "0dc1bf2c0eb2f6048e43062964c24f7655fb7ab2957131984ffd9ed575ab3b12",
+    "tests/50-prepush-ref-binding.t.sh": "86cb5cce9ebc227a2b9d18911b2350f087b546b633e18d114dc6382a923493e2"
+  },
+  "rows": [
+    {
+      "selector": "tests/50-prepush-ref-binding.t.sh::t_case_prepush_ref_binding",
+      "selector_sha256": "57f54673d3b2263e7c01096de1b0ac1eed532d6e7286d85786989577f3d06a59",
+      "reviewer": "codex-gitguard-accel",
+      "reviewer_type": "independent-agent",
+      "reviewed_utc_date": "2026-12-24",
+      "disposition": "keep",
+      "review_rationale": "An ungated push must succeed with one declaration query. A pushed commit alone carrying the last supported nested name must be refused, with the target absent. The trace resets on reruns. A disposable lightweight tag isolates the existing tag case from the developer's signing setup. Separate checks covered subdirectory invocation and partial output followed by a failed tree query."
+    }
+  ],
+  "measurements": {
+    "environment": "Windows Git Bash on Gen 9. Elapsed milliseconds for git_guard_declared_gate on the same provider-free commit. This excludes the rest of the push. See QA_TOOLING.md under Pushed-ref binding.",
+    "order": [
+      "base",
+      "candidate",
+      "candidate",
+      "base",
+      "base",
+      "candidate"
+    ],
+    "baseline_ms": [
+      2367.114,
+      1407.929,
+      1113.231
+    ],
+    "candidate_ms": [
+      214.418,
+      88.082,
+      128.434
+    ],
+    "control": "The original hook failed the trace check with zero batches and one probe for the last path. The batched version satisfied the count. All six timed misses returned status 1."
+  }
+}

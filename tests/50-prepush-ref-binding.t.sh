@@ -72,6 +72,10 @@ t_rb_remote_lacks() { ! t_rb_remote_has "$1" "$2"; }
 # t_rb_absent PATH — succeed iff nothing exists at PATH.
 t_rb_absent() { [ ! -e "$1" ]; }
 
+# Protects pushed-ref binding without paying one Git startup per absent provider.
+# Detects a missing late Lefthook path or a return to per-file process launches.
+# Needs Git with GIT_TRACE, a local bare remote and a POSIX shell.
+# Breadcrumb: hooks/pre-push, git_guard_declared_gate and git_guard_pushed_precommit_config.
 t_case_prepush_ref_binding() {
   t_begin "50 pre-push gates qualify the pushed ref, not the checkout"
   log="$(gg_tmp_log)"
@@ -134,7 +138,10 @@ t_case_prepush_ref_binding() {
 
   # 7. A tag of the checked-out commit is the checkout: it passes (gate runs).
   git -C "$r" checkout -q main
-  git -C "$r" tag rb-tag main
+  # Plant a lightweight ref in the disposable repo. A developer's tag.gpgSign
+  # may otherwise request an editor and signing key before the push even runs.
+  git -C "$r" update-ref refs/tags/rb-tag "$(git -C "$r" rev-parse main)" "" ||
+    t_fail "fixture: create lightweight tag on main"
   t_rb_push "$r" "$log" rb-tag; rc=$?
   t_expect_rc 0 "$rc" "a tag of the checked-out commit passes"
 
@@ -158,8 +165,27 @@ t_case_prepush_ref_binding() {
   t_assert $? "GIT_GUARD_DOWNSTREAM_PRE_PUSH: it receives the pushed ref list to bind its own checks"
   # 10. Negative control: with no worktree gate at all, a non-checkout ref
   #     passes exactly as before; there is nothing to misbind.
-  t_rb_push "$r" "$log" bad; rc=$?
+  trace="$GG_T_TMPROOT/rb-trace"
+  if command -v cygpath >/dev/null 2>&1; then trace="$(cygpath -am "$trace")"; fi
+  : > "$trace" || t_fail "fixture: reset provider trace"
+  GIT_GUARD_ALLOW_MISSING_LEFTHOOK=0 GIT_TRACE="$trace" t_rb_push "$r" "$log" bad; rc=$?
   t_expect_rc 0 "$rc" "no worktree gate: pushing a branch that is not checked out is unaffected"
+  # Count just the declaration lookups. Other gates also inspect the tree.
+  probes="$(grep -c 'git ls-tree .*\.git-guard/pre-push\.local.*\.config/lefthook\.toml' "$trace")"
+  singles="$(grep -c 'git cat-file -e .*:\.config/lefthook\.toml' "$trace")"
+  if [ "$probes" = 1 ] && [ "$singles" = 0 ]; then
+    t_ok "one tree query covers the full worktree provider list"
+  else
+    t_fail "expected one provider query (batches=$probes, last-path probes=$singles)"
+  fi
+  # The final name is significant even if the checkout has no provider.
+  ( cd "$r" && git checkout -q -b nested && mkdir -p .config &&
+    t_rb_commit "$r" .config/lefthook.toml "nested config" &&
+    git checkout -q main ) || t_fail "fixture: nested Lefthook configuration"
+  GIT_GUARD_ALLOW_MISSING_LEFTHOOK=0 t_rb_push "$r" "$log" nested; rc=$?
+  t_expect_rc 1 "$rc" "a late provider name on the pushed branch blocks the push"
+  grep -q 'the gate that commit declares' "$log"; t_assert $? "the binding check refused that update"
+  t_rb_remote_lacks "$r" refs/heads/nested; t_assert $? "the nested branch did not land"
   gg_rmrepo "$r"; rm -rf "$r.remote"
 
   # 11. Selection read from the checkout: the pushed branch declares a gate the
