@@ -810,17 +810,46 @@ gg_pv_match() {
       if (k == "" && (index(s, ":") || index(s, "-") || index(s, "enx") || index(s, "wlx"))) k = mackind(s)
       return k
     }
-    function hit(s, v, anyw,   L, off, p, b, e) {
-      if (anyw) return index(s, v) > 0
-      L = length(v); off = 0
-      while ((p = index(substr(s, off + 1), v)) > 0) {
-        b = off + p; e = b + L - 1
+    # The caller already found the first occurrence. Only a rejected word
+    # boundary needs a suffix search. Advance one character to keep overlaps.
+    function hit(s, v, anyw, b,   L, p, e) {
+      if (anyw) return 1
+      L = length(v)
+      while (1) {
+        e = b + L - 1
         if ((b == 1 || !word(substr(v, 1, 1)) || !word(substr(s, b - 1, 1))) &&
             (e == length(s) || !word(substr(v, L, 1)) || !word(substr(s, e + 1, 1))))
           return 1
-        off = b
+        p = index(substr(s, b + 1), v)
+        if (!p) return 0
+        b += p
       }
+    }
+    # Search the original first, then the expansions in their existing order.
+    # No substring means no boundary walk or suffix copy for this pair.
+    function first_match(s,   x, i, pos) {
+      if (index(s, "{")) expand(s); else nex = 0
+      ex[0] = s
+      for (x = 0; x <= nex; x++)
+        for (i = 1; i <= nv; i++) {
+          pos = index(ex[x], val[i])
+          if (pos && hit(ex[x], val[i], any[i], pos)) return i
+        }
       return 0
+    }
+    # The list and matching policy are fixed for this awk process. Cache
+    # only the winner (zero for no match), never a location or diagnostic.
+    # Prefix keys to distinguish numeric-looking text and bound both the
+    # number and length of retained lines. Long lines are still scanned.
+    function decision(s,   key) {
+      if (!nv) return 0
+      if (length(s) > 256) return first_match(s)
+      key = ":" s
+      if (key in memo) return memo[key]
+      if (used >= 512) { split("", memo); used = 0 }
+      used++
+      memo[key] = first_match(s)
+      return memo[key]
     }
     BEGIN {
       f = ENVIRON["GG_PV_FILE"]; nv = 0; n = 0
@@ -855,19 +884,12 @@ gg_pv_match() {
       t = index(rec, "\t"); fn = substr(rec, 1, t - 1); rec = substr(rec, t + 1)
       t = index(rec, "\t"); ln = substr(rec, 1, t - 1); s = tolower(substr(rec, t + 1))
       where = (c == "" ? "." : " in commit " c ", which is being pushed.")
-      if (index(s, "{")) expand(s); else nex = 0
-      # Expansion may erase word boundaries or stop before a literal.
-      ex[0] = s
-      found = 0
-      for (x = 0; x <= nex && !found; x++)
-        for (i = 1; i <= nv; i++) {
-          if (!hit(ex[x], val[i], any[i])) continue
-          hits++; found = 1
-          if (hits <= 20)
-            printf "git-guard BLOCKED: private value in %s:%s (%s)%s\n", fn, ln, lab[i], where
-          break
-        }
-      if (!found && (k = shape(s)) != "") {
+      winner = decision(s)
+      if (winner) {
+        hits++
+        if (hits <= 20)
+          printf "git-guard BLOCKED: private value in %s:%s (%s)%s\n", fn, ln, lab[winner], where
+      } else if ((k = shape(s)) != "") {
         warns++
         if (warns <= 10)
           printf "git-guard WARN: %s:%s has a %s that is not in the private-values list%s If it is a real host value, move it to local config and add it to the list.\n", \
