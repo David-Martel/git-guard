@@ -565,6 +565,22 @@ git_guard_lefthook_config() {
   return 1
 }
 
+# Query a fixed list of paths in one tree walk, relative to the repository
+# root even when invoked in a subdirectory. Never read blobs just to discover
+# a declaration. If the tree command fails, retain the original exact probes.
+git_guard_tree_has_any() {
+  _gg_tree_commit="$1"
+  shift
+  if _gg_paths="$(git ls-tree --full-tree --name-only "$_gg_tree_commit" -- "$@" 2>/dev/null)"; then
+    [ -n "$_gg_paths" ]
+    return
+  fi
+  for _gg_path do
+    git cat-file -e "$_gg_tree_commit:$_gg_path" 2>/dev/null && return 0
+  done
+  return 1
+}
+
 # A different pushed branch can declare gates that are absent from this HEAD.
 # Dispatch it to the existing source-binding refusal instead of skipping QA.
 git_guard_pushed_precommit_config() {
@@ -573,8 +589,7 @@ git_guard_pushed_precommit_config() {
     _gg_push_commit="$(git rev-parse --verify "$_gg_push_sha^{commit}" 2>/dev/null)" || continue
     _gg_remote_commit="$(git rev-parse --verify "$_gg_remote_sha^{commit}" 2>/dev/null)" || _gg_remote_commit=""
     [ "$_gg_push_commit" != "$_gg_remote_commit" ] || continue
-    if git cat-file -e "$_gg_push_commit:.pre-commit-config.yaml" 2>/dev/null ||
-       git cat-file -e "$_gg_push_commit:.pre-commit-config.yml" 2>/dev/null; then
+    if git_guard_tree_has_any "$_gg_push_commit" .pre-commit-config.yaml .pre-commit-config.yml; then
       return 0
     fi
   done < "$git_guard_stdin"
@@ -608,14 +623,15 @@ git_guard_worktree_gate() {
 }
 # git_guard_declared_gate COMMIT — succeed if COMMIT's tree declares a worktree gate.
 git_guard_declared_gate() {
-  git cat-file -e "$1:.git-guard/pre-push.local" 2>/dev/null && return 0
-  git_guard_lefthook_skipped && return 1
-  for _gg_stem in lefthook .lefthook .config/lefthook; do
-    for _gg_ext in yml yaml json toml; do
-      git cat-file -e "$1:${_gg_stem}.${_gg_ext}" 2>/dev/null && return 0
+  set -- "$1" .git-guard/pre-push.local
+  if ! git_guard_lefthook_skipped; then
+    for _gg_stem in lefthook .lefthook .config/lefthook; do
+      for _gg_ext in yml yaml json toml; do
+        set -- "$@" "${_gg_stem}.${_gg_ext}"
+      done
     done
-  done
-  return 1
+  fi
+  git_guard_tree_has_any "$@"
 }
 git_guard_require_pushed_head() {
   [ -n "$git_guard_stdin" ] || return 0
@@ -867,8 +883,7 @@ elif git_guard_lefthook_cfg="$(git_guard_lefthook_config "$git_guard_repo_root")
   fi
 elif { [ -e "$git_guard_repo_root/.pre-commit-config.yaml" ] || [ -L "$git_guard_repo_root/.pre-commit-config.yaml" ] ||
        [ -e "$git_guard_repo_root/.pre-commit-config.yml" ] || [ -L "$git_guard_repo_root/.pre-commit-config.yml" ] ||
-       git cat-file -e HEAD:.pre-commit-config.yaml 2>/dev/null ||
-       git cat-file -e HEAD:.pre-commit-config.yml 2>/dev/null ||
+       git_guard_tree_has_any HEAD .pre-commit-config.yaml .pre-commit-config.yml ||
        git_guard_pushed_precommit_config; } &&
      ! git_guard_lefthook_config "$git_guard_repo_root" >/dev/null 2>&1; then
   git_guard_require_provider_repo

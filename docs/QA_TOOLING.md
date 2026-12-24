@@ -237,6 +237,14 @@ repository's objects. The pre-commit framework route enforces the same binding
 in `precommit-provider.sh` (below). Pinned by
 [`tests/50-prepush-ref-binding.t.sh`](../tests/50-prepush-ref-binding.t.sh).
 
+The [pre-push hook](../hooks/pre-push) looks for all worktree providers in
+one root-relative tree query per inspected commit. This replaces up to 13
+Git launches when the checkout has no gate. It checks both pre-commit
+filenames together as well. A failed tree query falls back to the individual
+path probes. Results stay local to that lookup, so a later push inspects
+its own commits. The [review and timings](PROVIDER_PROBE_REVIEW.json)
+cover discovery cost and a real push with a nested Lefthook configuration.
+
 Declared repository providers run after the explicit downstream and executable
 `.git-guard/*.local` providers: a declared lefthook configuration keeps priority;
 otherwise `.pre-commit-config.yaml` (or `.yml`, when `.yaml` is absent) dispatches
