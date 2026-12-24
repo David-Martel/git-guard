@@ -694,15 +694,22 @@ QA_DEBUG=1 ~/.git-hooks/common/qa_gate.sh   # with files staged
 
 - **A check is too aggressive across repos:** lower its global default in
   `qa-gate.conf` to `warn`/`off`. Keep the block set narrow.
-- **Add a new language/tool:** add a `qa_check_<lang>()` in `qa_gate.sh`
-  (model it on `qa_check_shell`: gate by `qa_staged_match`, read mode via
-  `qa_cfg`, honor block/warn/off, `have <tool>` guard), call it from `qa_main`,
-  add its key(s) to `qa-gate.conf`.
+- **Add a new language/tool:** model the check on `qa_check_shell` in
+  [qa_gate.sh](../hooks/common/qa_gate.sh). Call `qa_staged_match '\.rs$' capture`
+  with your extension and copy `"$QA_MATCH"` before the next filter. Return on
+  an empty selection. Read the mode with `qa_cfg_v` and copy `"$QA_V"` before
+  the next lookup. Honor block/warn/off and guard with `have <tool>`. Call the
+  check from `qa_main` and add its keys to `qa-gate.conf`.
 - **Add an ast-grep rule:** see §4.
 - **Performance:** the hot path must avoid per-line/per-call subprocess spawns
   (each is ~60-200ms on Windows Git-Bash). Use builtins (`case`, parameter
   expansion); cache git/config reads once (`QA_STAGED`, `qacfg_*`). Measure with
   `bash -x … 2>trace` then count external commands.
+  Capture keeps ordinary suffix matches in the current shell. Lists over
+  8,192 characters use the streaming implementation to bound repeated string
+  copies. General expressions retain the grep fallback. See the
+  [selector tests](../tests/47-qa-gate-process-count.t.sh) and the
+  [paired timings and review](STAGED_FILTER_REVIEW.json).
 - **Validate after any edit:** `sh -n qa_gate.sh` (POSIX syntax), then re-run the
   matrix in §9.
 

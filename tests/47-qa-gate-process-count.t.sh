@@ -100,6 +100,11 @@ x$.sh'
     gg_pc_fast=0
     while IFS= read -r gg_pc_ere; do
       qa_ere_suffixes "$gg_pc_ere" && gg_pc_fast=$((gg_pc_fast + 1))
+      gg_pc_expected="$(printf '%s\n' "$QA_STAGED" | grep -E "$gg_pc_ere")"
+      QA_MATCH=stale
+      qa_staged_match "$gg_pc_ere" capture > "$gg_pc_tmp/unexpected"
+      [ "$QA_MATCH" = "$gg_pc_expected" ] && [ ! -s "$gg_pc_tmp/unexpected" ] ||
+        { printf '  in-process filter differs for %s\n' "$gg_pc_ere" >&2; gg_pc_bad=1; }
       [ "$(qa_staged_match "$gg_pc_ere")" = "$(printf '%s\n' "$QA_STAGED" | grep -E "$gg_pc_ere")" ] ||
         { printf '  differs for ERE %s\n' "$gg_pc_ere" >&2; gg_pc_bad=1; }
     done < "$gg_pc_tmp/eres"
@@ -114,6 +119,32 @@ x$.sh'
   ); then
     t_ok "shell extension filter equals grep -E for every gate ERE ($(wc -l < "$gg_pc_tmp/eres" | tr -d ' ')) and fallback EREs"
   else t_fail "shell extension filter differs from grep -E, or a gate ERE did not take the shell path"; fi
+
+  # A stale list can send another language's files to the next check. Exercise
+  # both fallbacks, plus caller state before and after a small direct match.
+  if (
+    # shellcheck disable=SC1090
+    . "$gg_pc_lib" || exit 1
+    QA_STAGED="$gg_pc_names"
+    set -f; IFS=:
+    qa_staged_match '\.cs$' capture
+    [ "$QA_MATCH" = k.cs ] && [ "$IFS" = : ] || exit 2
+    case $- in *f*) : ;; *) exit 3 ;; esac
+    set +f
+    qa_staged_match '\.nohits$' capture
+    [ -z "$QA_MATCH" ] || exit 4
+    case $- in *f*) exit 5 ;; esac
+    qa_staged_match '^sp ace' capture
+    [ "$QA_MATCH" = 'sp ace.json' ] || exit 6
+    QA_STAGED="$(awk 'BEGIN {for (i=1;i<=1500;i++) print i " file.rs"}')"
+    qa_staged_match '\.rs$' capture
+    [ "$QA_MATCH" = "$QA_STAGED" ] || exit 7
+    QA_STAGED=''
+    qa_staged_match '\.rs$' capture
+    [ -z "$QA_MATCH" ]
+  ) > "$gg_pc_tmp/unexpected" && [ ! -s "$gg_pc_tmp/unexpected" ]; then
+    t_ok "in-process filters reset, preserve shell state and handle regexes and long lists"
+  else t_fail "in-process filter leaked state, output or stale paths"; fi
 
   # ---- bare alternation outside parentheses must refuse fast suffix path -----
   # EREs like `\.py|sh$` mean `(\.py)|(sh$)`, NOT `\.(py|sh)$`. The suffix
