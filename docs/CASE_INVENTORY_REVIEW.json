@@ -1,0 +1,34 @@
+{
+  "schema_version": 1,
+  "source_commit": "805f5b2ddec98d3838402d6b424961627062e59d",
+  "hash_normalization": "UTF-8 with LF. The selector spans the function declaration through its closing brace without the trailing newline.",
+  "source_hashes": {
+    "tests/run.sh": "bdf5bbe85fd3589dc2bd55f66ae34fc5ac780c5b6ca6584fbbd17c22ecc55441",
+    "tests/52-case-inventory.t.sh": "745f68b02d6f974b2e246077f238da3439811c0ce8e041337e87626e7c63fea9"
+  },
+  "rows": [
+    {
+      "selector": "tests/52-case-inventory.t.sh::t_case_registration",
+      "selector_sha256": "df74f0125dc3f07602e5a0608f2128d7d07afae477ebfdfce5b4ba118cd51a2a",
+      "reviewer": "codex-matcher-review",
+      "reviewer_type": "independent-agent",
+      "reviewed_utc_date": "2026-12-24",
+      "disposition": "keep",
+      "review_rationale": "A valid two-file fixture in reverse order passes. Four negative cases check specific errors for duplicate definitions, repeated registrations, omissions and stale names. The missing file control also fails closed. The inventory assumes one declaration at the beginning of a line."
+    }
+  ],
+  "measurements": {
+    "environment": "Git Bash 5.3.15 on Windows 11. The filtered suite ran a one-assertion probe three times per version. Elapsed seconds include startup and cleanup.",
+    "baseline_seconds": [
+      4.968,
+      3.62,
+      3.986
+    ],
+    "candidate_seconds": [
+      1.678,
+      1.193,
+      1.168
+    ],
+    "control": "The baseline returned success for duplicate definitions and repeated registration. The candidate stopped before dispatch and named each defect. See QA_TOOLING.md."
+  }
+}
