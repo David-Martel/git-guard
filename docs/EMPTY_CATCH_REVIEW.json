@@ -1,0 +1,29 @@
+{
+  "schema_version": 1,
+  "source_commit": "341a3437c0b45e40cdac685b02ca2f2fe0a3c4e0",
+  "hash_normalization": "UTF-8 with LF. The test selector spans the function declaration through its closing brace without the trailing newline. The rule selector covers the file.",
+  "rows": [
+    {
+      "selector": "rules-examples/core/fix-empty-catch.yml::fix-empty-catch",
+      "reviewer": "codex-gitguard-accel",
+      "reviewer_type": "independent-agent",
+      "reviewed_utc_date": "2026-12-24",
+      "disposition": "keep",
+      "review_rationale": "The original C# fragment matched zero cases. Requiring a catch_clause node and whitespace-only braces confines the warning to silent untyped handlers. The independent inline scan found exactly three warnings and no replacement. A type change would still discard the exception.",
+      "selector_sha256": "f9e4274415ad02d599e136e7524bb0cf34c27ca6bd8cea9ded30afe940303ce5"
+    },
+    {
+      "selector": "tests/27-rule-behaviour.t.sh::_rb_empty_catch",
+      "reviewer": "codex-gitguard-accel",
+      "reviewer_type": "independent-agent",
+      "reviewed_utc_date": "2026-12-24",
+      "disposition": "keep",
+      "review_rationale": "Two positive fixtures test single-line and multiline handlers. Corrected forms and independent controls cover rethrow, logging, typed and filtered handlers, comments and text in strings. See RULES.md for the staged-file boundary.",
+      "selector_sha256": "8687eb1a6d988297352940e5d15dd55173d12773d73b83fc6788b1397e586544"
+    }
+  ],
+  "source_hashes": {
+    "rules-examples/core/fix-empty-catch.yml": "f9e4274415ad02d599e136e7524bb0cf34c27ca6bd8cea9ded30afe940303ce5",
+    "tests/27-rule-behaviour.t.sh": "1e3c48c40d03c928749cbb084b46e627e28842a13f65e9e5d22e386cb6ca0501"
+  }
+}

@@ -105,8 +105,8 @@ t_case_rule_behaviour() {
   _RB_SEEN=""
 
   # ---- core -----------------------------------------------------------------
-  _rb_inert core/fix-empty-catch.yml \
-    "pattern 'catch { \$\$\$BODY }' parses to an ERROR node in C#, so it never matches a catch_clause"
+  # Keep the C# multiline inputs together below the inventory.
+  _rb_empty_catch
   _rb_row core/flag-absolute-paths-rs.yml src/main.rs \
     'fn main() { let p = "C:\\Users\\someone\\PC_AI\\data"; }' \
     'fn main() { let p = "data/PC_AI"; }'
@@ -371,4 +371,22 @@ fn f() {}'
     t_fail "bundled rule(s) with no failing/passing row in tests/27-rule-behaviour.t.sh:$_rb_missing"
   fi
   return 0
+}
+
+_rb_empty_catch() {
+  # rules-examples/core/fix-empty-catch.yml must catch silent failures even
+  # across lines. A filter, type, explanation or action changes the review.
+  _rb_row core/fix-empty-catch.yml src/A.cs \
+    'class A { void M() { try { F(); } catch {} } }' \
+    'class A { void M() { try { F(); } catch { throw; } } }'
+  _rb_row core/fix-empty-catch.yml src/A.cs \
+    'class A { void M() { try { F(); } catch
+    {
+    } } }' \
+    'class A { void M(bool ok) {
+      try { F(); } catch (System.Exception) {}
+      try { F(); } catch when (ok) {}
+      try { F(); } catch { /* optional probe */ }
+      try { F(); } catch { Log(); }
+    } }'
 }
