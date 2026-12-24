@@ -112,22 +112,30 @@ t_case_fleet_policy() {
   t_expect_rc 0 "$?" "multiline workflow python-version list with 3.14/3.15 passes"
 
   # 4. Untouched historical Python 3.12 debt does NOT block edits to unrelated lines
-  r2="$(gg_mktemp_repo)"
+  r2="$(gg_mktemp_repo)" || { t_fail "cannot create legacy fixture"; return 1; }
   printf '[project]\nname = "legacy"\nrequires-python = ">=3.12"\ndescription = "old"\n' > "$r2/pyproject.toml"
   mkdir -p "$r2/.github/workflows"
   printf 'name: matrix\non: [push]\njobs:\n  test:\n    runs-on: ubuntu-latest\n    strategy:\n      matrix:\n        python-version:\n          - "3.12"\n    steps:\n      - run: echo ok\n' > "$r2/.github/workflows/ci.yml"
-  ( cd "$r2" && git add pyproject.toml .github/workflows/ci.yml && git commit -m "seed legacy" ) >/dev/null 2>&1
+  git -C "$r2" add pyproject.toml .github/workflows/ci.yml && _fp_seed_history "$r2" || {
+    t_fail "cannot establish historical Python files"; return 1
+  }
   printf '[project]\nname = "legacy"\nrequires-python = ">=3.12"\ndescription = "updated"\n' > "$r2/pyproject.toml"
   printf 'name: matrix\non: [push]\njobs:\n  test:\n    runs-on: ubuntu-latest\n    strategy:\n      matrix:\n        python-version:\n          - "3.12"\n          - "3.14"\n    steps:\n      - run: echo ok\n' > "$r2/.github/workflows/ci.yml"
-  ( cd "$r2" && git add pyproject.toml .github/workflows/ci.yml ) >/dev/null 2>&1
+  git -C "$r2" add pyproject.toml .github/workflows/ci.yml &&
+    test "$(git -C "$r2" diff --cached --name-only --diff-filter=M -- pyproject.toml)" = pyproject.toml &&
+    test "$(git -C "$r2" diff --cached --name-only --diff-filter=M -- .github/workflows/ci.yml)" = .github/workflows/ci.yml || {
+      t_fail "expected modifications to both historical files"; return 1
+    }
   ( cd "$r2" && sh "$GG_ROOT/hooks/common/qa_gate.sh" ) >/dev/null 2>&1
   t_expect_rc 0 "$?" "untouched historical requires-python and workflow list 3.12 do not block unrelated edits"
 
   # Adding - "3.11" under an EXISTING untouched python-version: header MUST block
   printf 'name: matrix\non: [push]\njobs:\n  test:\n    runs-on: ubuntu-latest\n    strategy:\n      matrix:\n        python-version:\n          - "3.12"\n          - "3.11"\n    steps:\n      - run: echo ok\n' > "$r2/.github/workflows/ci.yml"
-  ( cd "$r2" && git add .github/workflows/ci.yml ) >/dev/null 2>&1
-  ( cd "$r2" && sh "$GG_ROOT/hooks/common/qa_gate.sh" ) >/dev/null 2>&1
-  t_expect_rc 1 "$?" "adding 3.11 under untouched multiline python-version header blocks"
+  git -C "$r2" add .github/workflows/ci.yml || { t_fail "cannot stage new matrix pin"; return 1; }
+  _out="$(cd "$r2" && sh "$GG_ROOT/hooks/common/qa_gate.sh" 2>&1)"; _rc=$?
+  t_expect_rc 1 "$_rc" "adding 3.11 under untouched multiline python-version header blocks"
+  printf '%s\n' "$_out" | grep -Fq 'qa-gate BLOCK: .github/workflows/ci.yml:10 [policy.python_min_version]'
+  t_assert $? "policy identifies the newly added matrix entry"
 
   # 5. Retired vigil-paradigm/ and renamed David-Martel/vigil-* URLs block; sentinel-* passes
   r3="$(gg_mktemp_repo)"
@@ -175,13 +183,21 @@ t_case_fleet_policy() {
   t_assert $? "warn mode prints non-blocking warning"
 
   # 7b. Typechange (T): replacing a tracked symlink with a regular file is checked
-  r4b="$(gg_mktemp_repo)"
-  _sym_oid="$(cd "$r4b" && printf 'other.toml' | git hash-object -w --stdin)"
-  ( cd "$r4b" && git update-index --add --cacheinfo 120000 "$_sym_oid" pyproject.toml && git commit -m "seed symlink" ) >/dev/null 2>&1
+  r4b="$(gg_mktemp_repo)" || { t_fail "cannot create typechange fixture"; return 1; }
+  _sym_oid="$(printf 'other.toml' | git -C "$r4b" hash-object -w --stdin)" &&
+    git -C "$r4b" update-index --add --cacheinfo 120000 "$_sym_oid" pyproject.toml &&
+    _fp_seed_history "$r4b" || { t_fail "cannot establish historical symlink"; return 1; }
   printf '[project]\nname = "demo"\nrequires-python = ">=3.12"\n' > "$r4b/pyproject.toml"
-  ( cd "$r4b" && git add pyproject.toml ) >/dev/null 2>&1
-  ( cd "$r4b" && sh "$GG_ROOT/hooks/common/qa_gate.sh" ) >/dev/null 2>&1
-  t_expect_rc 1 "$?" "typechange symlink->regular file with Python <=3.12 blocks"
+  # With core.symlinks=false, git add can retain the old link mode.
+  _file_oid="$(git -C "$r4b" hash-object -w -- pyproject.toml)" &&
+    git -C "$r4b" update-index --cacheinfo 100644 "$_file_oid" pyproject.toml &&
+    test "$(git -C "$r4b" diff --cached --name-only --diff-filter=T)" = pyproject.toml || {
+      t_fail "expected a staged symlink-to-file typechange"; return 1
+    }
+  _out="$(cd "$r4b" && sh "$GG_ROOT/hooks/common/qa_gate.sh" 2>&1)"; _rc=$?
+  t_expect_rc 1 "$_rc" "typechange symlink->regular file with Python <=3.12 blocks"
+  printf '%s\n' "$_out" | grep -Fq 'qa-gate BLOCK: pyproject.toml:3 [policy.python_min_version]'
+  t_assert $? "policy identifies the floor in the replacement file"
 
   # 8. C/C++ clang-format gate (warns by default, blocks under cpp.clang_format=block; checks staged index content)
   if have clang-format; then
@@ -209,3 +225,14 @@ t_case_fleet_policy() {
     t_skip "clang-format absent; skipped C/C++ formatting assertion"
   fi
 }
+
+# Create the history under test, including data today's policy must reject.
+# Only create an unborn fixture HEAD. A rejected or incomplete seed would
+# turn the changed-line and typechange probes into new-file tests.
+_fp_seed_history() (
+  cd "$1" || exit 1
+  tree=$(git write-tree) &&
+    commit=$(git commit-tree "$tree" -m "historical fixture") &&
+    git update-ref HEAD "$commit" "" &&
+    test "$(git rev-parse --verify 'HEAD^{tree}')" = "$tree"
+)

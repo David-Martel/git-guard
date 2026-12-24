@@ -1,0 +1,28 @@
+{
+  "schema_version": 1,
+  "source_commit": "ace0aed9761f15840addf8d561b92456ca5a192f",
+  "hash_normalization": "UTF-8 with LF. Each selector starts at its shell function declaration and ends at the closing brace or parenthesis without the final newline.",
+  "source_hashes": {
+    "tests/45-fleet-policy.t.sh": "b4fcfc48ec8fac175216f626bdcf4b02ab56d4cf909efad24cf0872117751eab"
+  },
+  "rows": [
+    {
+      "selector": "tests/45-fleet-policy.t.sh::t_case_fleet_policy",
+      "selector_sha256": "8f534ad77a9830340ef2dcd0d7d0e47fc954b6dfa621ac43e0f2ba14159c9d58",
+      "reviewer": "codex-gitguard-accel",
+      "reviewer_type": "independent-agent",
+      "reviewed_utc_date": "2026-12-24",
+      "disposition": "keep",
+      "review_rationale": "The old setup hid an installed hook's rejection of a legacy seed. The revised checks require two real modifications and a symlink-to-file change. They accept an inherited pin, reject the new matrix entry on line 10 and identify the replacement floor on line 3. A generic tool error cannot satisfy those diagnostics."
+    },
+    {
+      "selector": "tests/45-fleet-policy.t.sh::_fp_seed_history",
+      "selector_sha256": "8d937ce4b4ae4122833f761e46251200fc504df02f3d4d5d7b40b0775f7bb1a5",
+      "reviewer": "codex-gitguard-accel",
+      "reviewer_type": "independent-agent",
+      "reviewed_utc_date": "2026-12-24",
+      "disposition": "keep",
+      "review_rationale": "The helper builds a synthetic parent from a disposable index only. It must fail on an existing HEAD. Verifying the stored tree protects the historical comparison. This does not alter the policy being tested."
+    }
+  ]
+}
