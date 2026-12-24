@@ -129,7 +129,12 @@ export GIT_CEILING_DIRECTORIES
 gg_native_symlinks
 
 for cf in "$GG_TESTS_DIR"/*.t.sh; do
-  [ -f "$cf" ] || continue
+  # The inventory reads this same glob. Refuse a pipe or directory before
+  # it can stall the reader or make the loaded and inventoried sets differ.
+  if [ ! -f "$cf" ]; then
+    printf '  [FAIL] expected a regular test file at %s\n' "$cf" >&2
+    exit 1
+  fi
   # shellcheck disable=SC1090
   . "$cf"
 done
@@ -227,6 +232,7 @@ t_case_workflow_fork_guard
 t_case_prepush_cache
 t_case_workflow_push_concurrency
 t_case_fleet_policy
+t_case_registration
 "
 
 # --- ORPHAN GUARD: every defined case must be listed above -------------------
@@ -240,27 +246,51 @@ t_case_fleet_policy
 # were sourced and skipped for a full run, which reported an unchanged "91 passed"
 # while 9 new assertions never executed. A suite that quietly shrinks is the same
 # failure shape the suite exists to catch, so make the omission loud.
-gg_orphan_cases=""
-for cf in "$GG_TESTS_DIR"/*.t.sh; do
-  [ -f "$cf" ] || continue
-  # Case functions are declared at column 0 as `t_case_<name>() {`.
-  case_functions="$GG_T_TMPROOT/case-functions"
-  sed -n 's/^\(t_case_[A-Za-z0-9_]*\)().*/\1/p' "$cf" > "$case_functions"
-  while IFS= read -r fn; do
-    case "
-$GG_CASES" in
-      *"
-$fn
-"*) : ;;
-      *) gg_orphan_cases="$gg_orphan_cases $fn($(basename "$cf"))" ;;
-    esac
-  done < "$case_functions"
-done
-if [ -n "$gg_orphan_cases" ]; then
-  printf '\n  [FAIL] test case(s) defined but NOT in GG_CASES — they would never run:\n' >&2
-  for o in $gg_orphan_cases; do printf '           %s\n' "$o" >&2; done
-  printf '         Add them to the GG_CASES list in tests/run.sh.\n\n' >&2
-  GG_T_FAIL=$((GG_T_FAIL + 1))
+# Check all files in one process. Sourcing a second definition replaces
+# the first silently, and running one name twice inflates the pass total.
+# Check even filtered runs before dispatching any selector.
+gg_check_cases() {
+  gg_inventory_names=$1
+  shift
+  GG_INVENTORY_NAMES="$gg_inventory_names" awk '
+    BEGIN {
+      n = split(ENVIRON["GG_INVENTORY_NAMES"], names, /[[:space:]]+/)
+      for (i = 1; i <= n; i++) {
+        name = names[i]
+        if (name == "") continue
+        if (listed[name]++) {
+          print "[FAIL] duplicate registration in GG_CASES: " name
+          bad = 1
+        }
+      }
+    }
+    /^[[:space:]]*t_case_[A-Za-z0-9_]+[[:space:]]*\([[:space:]]*\)/ {
+      name = $0
+      sub(/^[[:space:]]*/, "", name)
+      sub(/[[:space:]]*\(.*/, "", name)
+      here = FILENAME ":" FNR
+      if (name in defined) {
+        print "[FAIL] duplicate definition of " name " at " defined[name] " and " here
+        bad = 1
+      }
+      defined[name] = here
+      if (!(name in listed)) {
+        print "[FAIL] " name " defined at " here " but NOT in GG_CASES in tests/run.sh"
+        bad = 1
+      }
+    }
+    END {
+      for (name in listed) if (!(name in defined)) {
+        print "[FAIL] missing test function: " name
+        bad = 1
+      }
+      if (bad) exit 1
+    }
+  ' "$@" >&2
+}
+if ! gg_check_cases "$GG_CASES" "$GG_TESTS_DIR"/*.t.sh; then
+  printf '%s\n' '  [FAIL] test inventory check failed before dispatch' >&2
+  exit 1
 fi
 
 # Optional filtering: `git-guard test blockers warn` runs only those.

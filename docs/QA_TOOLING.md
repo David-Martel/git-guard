@@ -86,6 +86,24 @@ Run `sh tests/run.sh qa_gate_process_count` to check the
 commit, an enabled source scan with both names unavailable, and a disabled
 scan. The [review record](QA_PROBE_REVIEW.json) includes Git Bash timings.
 
+### Checking the test inventory
+
+The [test runner](../tests/run.sh) checks the full inventory even for a
+filtered run. Give each test a unique `t_case_name` and list it once in
+`GG_CASES`. Write each declaration on its own line starting with the name,
+as in `t_case_name() {`. The check reads declarations one line at a time.
+Avoid a second definition after a semicolon or a literal declaration in a
+here-document. Quote fixture text as in the
+[registration tests](../tests/52-case-inventory.t.sh).
+
+Run `sh tests/run.sh registration` to exercise the positive fixture and
+each rejection. A duplicate definition can replace an earlier test before
+it runs. Repeating a registration can inflate the pass count. Both stop
+the suite before dispatch, as do missing names and inventory read errors.
+One awk invocation reads all case files in place of one sed process per
+file. The [review and startup measurements](CASE_INVENTORY_REVIEW.json)
+cover a filtered run on Windows. They do not measure the entire CI suite.
+
 ### Hunk line numbers in the secret scan
 
 The [scanner](../hooks/common/secret_scan.sh) reads the new line number
