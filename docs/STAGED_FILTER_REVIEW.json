@@ -1,0 +1,49 @@
+{
+  "schema_version": 1,
+  "source_commit": "13fd19455afe109b09a130404d4edd1a87102104",
+  "hash_normalization": "UTF-8 with LF. The selector spans the function declaration through its closing brace without the trailing newline.",
+  "source_hashes": {
+    "hooks/common/qa_gate.sh": "969ea750c47146398fa53e01cef3cb901a7b6fbd2663f0865cc11c976eee360d",
+    "tests/47-qa-gate-process-count.t.sh": "35283535cfa3bd57f8a81a856072863b3293174f2f800ffb51e72a9d8c5f990d"
+  },
+  "rows": [
+    {
+      "selector": "tests/47-qa-gate-process-count.t.sh::t_case_qa_gate_process_count",
+      "selector_sha256": "101e2af68036dd485b77cb887d7875addc15d8580c8a39f3c69c853b79eca192",
+      "reviewer": "codex-gitguard-accel",
+      "reviewer_type": "independent-agent",
+      "reviewed_utc_date": "2026-12-24",
+      "disposition": "keep",
+      "review_rationale": "The old implementation failed both capture assertions. Compare each gate with grep -E and require a known C# match, no stale paths, preserved shell state and a complete 1,500-file selection. Independent probes at lengths 8191, 8192 and 8193 matched grep including spaces and a literal wildcard. See QA_TOOLING.md."
+    }
+  ],
+  "measurements": {
+    "environment": "Gen 9 Windows Git Bash. Run sh qa_gate.sh with production config and helpers on an isolated index with README.md staged alone. QA_SKIP_NUL=1 as after pre-commit cleanup. Time each invocation with EPOCHREALTIME. Both implementations exited successfully with empty output. This excludes the rest of git commit.",
+    "order": [
+      "base",
+      "candidate",
+      "base",
+      "candidate",
+      "candidate",
+      "base",
+      "candidate",
+      "base",
+      "base",
+      "candidate"
+    ],
+    "baseline_ms": [
+      1183.598,
+      1238.535,
+      1010.713,
+      1109.259,
+      988.566
+    ],
+    "candidate_ms": [
+      843.562,
+      826.323,
+      804.392,
+      817.099,
+      815.403
+    ]
+  }
+}

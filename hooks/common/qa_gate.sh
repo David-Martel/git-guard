@@ -402,21 +402,40 @@ qa_ere_suffixes() {
   QA_ERE_SUFFIXES="$_qes_list"
 }
 qa_staged_match() {
-  # $1 = ERE. Prints matching staged files from the cached list.
+  # Capture ordinary lists in this shell. Stream large selections through
+  # the original stdout path to bound the cost of repeated concatenation.
+  QA_MATCH=""
   [ -n "$QA_STAGED" ] || return 0
-  # Every gate asks with an extension ERE, nine times per commit. Matching those
-  # in the shell saves a printf|grep pipeline (two forks) per call; the result
-  # is the same lines grep -E prints, in the same order.
+  if [ "${2:-}" = capture ] && [ "${#QA_STAGED}" -gt 8192 ]; then
+    QA_MATCH="$(qa_staged_match "$1")"
+    return
+  fi
   if qa_ere_suffixes "$1"; then
+    _qsm_flags=$-
+    _qsm_sep=""
     _qsm_ifs="$IFS"; IFS='
 '; set -f
     for _qsm_file in $QA_STAGED; do
       for _qsm_suffix in $QA_ERE_SUFFIXES; do
-        case "$_qsm_file" in *"$_qsm_suffix") printf '%s\n' "$_qsm_file"; break ;; esac
+        case "$_qsm_file" in *"$_qsm_suffix")
+          if [ "${2:-}" = capture ]; then
+            QA_MATCH="$QA_MATCH$_qsm_sep$_qsm_file"
+            _qsm_sep='
+'
+          else
+            printf '%s\n' "$_qsm_file"
+          fi
+          break ;;
+        esac
       done
     done
-    set +f; IFS="$_qsm_ifs"
+    case "$_qsm_flags" in *f*) : ;; *) set +f ;; esac
+    IFS="$_qsm_ifs"
     return 0
+  fi
+  if [ "${2:-}" = capture ]; then
+    QA_MATCH="$(qa_staged_match "$1")"
+    return
   fi
   printf '%s\n' "$QA_STAGED" | grep -E "$1" 2>/dev/null || true
 }
@@ -912,10 +931,10 @@ qa_astgrep_autofix() {
 }
 
 qa_astgrep_run() {
-  master="$(qa_cfg astgrep warn)"
+  qa_cfg_v astgrep warn; master="$QA_V"
   [ "$master" = "off" ] && { qa_dbg "astgrep off"; return 0; }
 
-  files="$(qa_staged_match '\.(rs|cs|ps1|py|ts|tsx|js|jsx|sh|bash|json)$')"
+  qa_staged_match '\.(rs|cs|ps1|py|ts|tsx|js|jsx|sh|bash|json)$' capture; files="$QA_MATCH"
   [ -n "$files" ] || { qa_dbg "no ast-grep-relevant staged files"; return 0; }
   # Probe only when a scan is due. Linux /usr/bin/sg can be the unrelated
   # set-group command, so keep the identity check for both executable names.
@@ -930,7 +949,8 @@ qa_astgrep_run() {
     qa_block "cannot validate ast-grep cache $QA_CACHE_ROOT."
     return 0
   fi
-  if [ "$(qa_cfg astgrep_autofix off)" = "on" ]; then
+  qa_cfg_v astgrep_autofix off
+  if [ "$QA_V" = "on" ]; then
     qa_astgrep_autofix "$@"
   fi
   if ! ids="$(qa_astgrep_staged_ids "$@")"; then
@@ -938,6 +958,7 @@ qa_astgrep_run() {
     return 0
   fi
   [ -n "$ids" ] || return 0
+  qa_cfg_v astgrep_panics warn; _qa_panics="$QA_V"
   for rid in $ids; do
     case " $rid " in
       *" avoid-static-mut "*|*" no-glob-reexport "*|*" unsafe-with-panic "*)
@@ -946,7 +967,7 @@ qa_astgrep_run() {
         qa_panic_class "$rid"
         if [ -n "$QA_PCLASS" ]; then
           # Default `warn` keeps the account-wide anti-brick promise intact.
-          case "$(qa_cfg astgrep_panics warn)" in
+          case "$_qa_panics" in
             strict)
               qa_block "ast-grep panic-set '$rid' (astgrep_panics=strict)." ;;
             block)
@@ -980,7 +1001,7 @@ qa_astgrep_run() {
 # ----------------------------------------------------------------------------
 qa_check_mandate() {
   # Git still C-quotes paths containing quotes or control characters.
-  files="$(qa_staged_match '\.(py|rs)"?$')"
+  qa_staged_match '\.(py|rs)"?$' capture; files="$QA_MATCH"
   [ -n "$files" ] || return 0
   # No short-circuit on this file's view of `mandate.enabled`: that is the
   # WORKING-TREE conf, and the commit is held to the STAGED one, which the
@@ -1003,7 +1024,7 @@ qa_check_mandate() {
 # CHECK: Rust (fmt advisory, clippy off-by-default)
 # ----------------------------------------------------------------------------
 qa_check_rust() {
-  files="$(qa_staged_match '\.rs$')"
+  qa_staged_match '\.rs$' capture; files="$QA_MATCH"
   [ -n "$files" ] || return 0
   have cargo || { qa_dbg "cargo absent"; return 0; }
 
@@ -1151,7 +1172,7 @@ PY
 # CHECK: Python (ruff check block, ruff format warn, mypy/basedpyright warn)
 # ----------------------------------------------------------------------------
 qa_check_python() {
-  files="$(qa_staged_match '\.py$')"
+  qa_staged_match '\.py$' capture; files="$QA_MATCH"
   [ -n "$files" ] || return 0
   # shellcheck disable=SC2086  # split on newlines only (qa_ifs_lines), names stay whole
   qa_ifs_lines; set -- $files; qa_ifs_restore
@@ -1268,7 +1289,7 @@ qa_check_python() {
 # near-zero-FP issues). Run `shellcheck` directly for the full style report.
 # ----------------------------------------------------------------------------
 qa_check_shell() {
-  files="$(qa_staged_match '\.(sh|bash)$')"
+  qa_staged_match '\.(sh|bash)$' capture; files="$QA_MATCH"
   [ -n "$files" ] || return 0
   qa_cfg_v shell.shellcheck block; mode="$QA_V"
   [ "$mode" = "off" ] && return 0
@@ -1291,9 +1312,9 @@ qa_check_shell() {
 # CHECK: C/C++ (clang-format --dry-run --Werror on staged index content -> warn)
 # ----------------------------------------------------------------------------
 qa_check_cpp() {
-  files="$(qa_staged_match '\.(c|h|cc|cpp|cxx|hh|hpp|hxx)$')"
+  qa_staged_match '\.(c|h|cc|cpp|cxx|hh|hpp|hxx)$' capture; files="$QA_MATCH"
   [ -n "$files" ] || return 0
-  mode="$(qa_cfg cpp.clang_format warn)"
+  qa_cfg_v cpp.clang_format warn; mode="$QA_V"
   [ "$mode" = "off" ] && return 0
   have clang-format || { qa_dbg "clang-format absent"; return 0; }
   _cpp_tmp="$(mktemp "${TMPDIR:-/tmp}/qa-cpp.XXXXXX")" || {
@@ -1341,8 +1362,8 @@ qa_check_cpp() {
 #                                renamed David-Martel/vigil-* GitHub URLs
 # ----------------------------------------------------------------------------
 qa_check_fleet_policy() {
-  _py_mode="$(qa_cfg policy.python_min_version block)"
-  _vigil_mode="$(qa_cfg policy.retired_vigil_ref block)"
+  qa_cfg_v policy.python_min_version block; _py_mode="$QA_V"
+  qa_cfg_v policy.retired_vigil_ref block; _vigil_mode="$QA_V"
   [ "$_py_mode" = "off" ] && [ "$_vigil_mode" = "off" ] && return 0
   if [ ! -f "$QA_SELF_DIR/fleet_policy.sh" ]; then
     qa_block "hooks/common/fleet_policy.sh is missing; reinstall git-guard."
@@ -1364,7 +1385,7 @@ qa_check_fleet_policy() {
 # CHECK: C# (dotnet format if available -> warn)
 # ----------------------------------------------------------------------------
 qa_check_csharp() {
-  files="$(qa_staged_match '\.cs$')"
+  qa_staged_match '\.cs$' capture; files="$QA_MATCH"
   [ -n "$files" ] || return 0
   qa_cfg_v csharp.format warn; mode="$QA_V"
   [ "$mode" = "off" ] && return 0
@@ -1403,7 +1424,7 @@ qa_check_csharp() {
 # PowerShell files are actually staged.
 # ----------------------------------------------------------------------------
 qa_check_powershell() {
-  files="$(qa_staged_match '\.(ps1|psm1|psd1)$')"
+  qa_staged_match '\.(ps1|psm1|psd1)$' capture; files="$QA_MATCH"
   [ -n "$files" ] || return 0
   qa_cfg_v powershell.psscriptanalyzer warn; mode="$QA_V"
   [ "$mode" = "off" ] && return 0
@@ -1573,7 +1594,7 @@ qa_check_validate() {
   [ -n "$QA_PY" ] || { qa_dbg "no python interpreter -> structured-data validation skipped"; return 0; }
   qa_cfg_v validate.json block; jmode="$QA_V"
   if [ "$jmode" != "off" ]; then
-    jf="$(qa_staged_match '\.json$')"
+    qa_staged_match '\.json$' capture; jf="$QA_MATCH"
     if [ -n "$jf" ]; then
       # shellcheck disable=SC2086  # split on newlines only (qa_ifs_lines), names stay whole
       qa_ifs_lines; set -- $jf; qa_ifs_restore
@@ -1591,7 +1612,7 @@ qa_check_validate() {
   fi
   qa_cfg_v validate.yaml warn; ymode="$QA_V"
   if [ "$ymode" != "off" ]; then
-    yf="$(qa_staged_match '\.(yml|yaml)$')"
+    qa_staged_match '\.(yml|yaml)$' capture; yf="$QA_MATCH"
     if [ -n "$yf" ]; then
       # shellcheck disable=SC2086  # split on newlines only (qa_ifs_lines), names stay whole
       qa_ifs_lines; set -- $yf; qa_ifs_restore
