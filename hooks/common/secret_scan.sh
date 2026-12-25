@@ -457,7 +457,8 @@ else
 fi
 gg_scan_input=""
 gg_pv_added=""
-trap '[ -z "$gg_scan_input" ] || rm -f "$gg_scan_input"; [ -z "$gg_pv_added" ] || rm -f "$gg_pv_added"' EXIT
+gg_ps_allow=""
+trap '[ -z "$gg_scan_input" ] || rm -f "$gg_scan_input"; [ -z "$gg_pv_added" ] || rm -f "$gg_pv_added"; [ -z "$gg_ps_allow" ] || rm -f "$gg_ps_allow"' EXIT
 # A signal must end the scan, not resume it after the cleanup.
 trap 'exit 130' INT
 trap 'exit 143' TERM
@@ -512,19 +513,31 @@ case "$gg_ps_mode" in
     printf '%s\n' "git-guard BLOCKED: gitGuard.privateShapes (or GIT_GUARD_PRIVATE_SHAPES) must be warn, block or off. $gg_scan_kept" >&2
     exit 1 ;;
 esac
-gg_ps_allow=""
 if [ -n "$gg_pv_list" ] || [ "$gg_ps_mode" = block ]; then
   # Exceptions live in the tracked .git-guard/private-shapes-allow (one IP, CIDR
   # or MAC per line, `#` comments), so each one can be reviewed. A staged scan
-  # reads the index and a push scan the pushed commits, never the working tree:
-  # an uncommitted edit exempts nothing. A missing file prints `<name> missing`.
+  # reads the index, never the working tree: an uncommitted edit exempts
+  # nothing. In a push each commit is checked against its own copy, so an
+  # exception that a later commit removes cannot cover that later commit.
+  # One `git grep` labels every line `[<commit>:]<path>:<line>:`, which file
+  # content cannot forge. It goes through a file because a push can hold 500
+  # copies, more than one environment string may (128 KiB on Linux).
   if [ "$gg_ps_mode" != off ]; then
-    # shellcheck disable=SC2086  # validated full commit SHAs, one per word
-    gg_ps_allow="$(if [ "$gg_scan_history" = 1 ]; then printf '%s:.git-guard/private-shapes-allow\n' $gg_scan_targets
-      else printf '%s\n' ':.git-guard/private-shapes-allow'; fi | git cat-file --batch 2>/dev/null)" || {
-      printf '%s\n' "git-guard BLOCKED: the private-shapes check could not read .git-guard/private-shapes-allow from git. $gg_scan_kept" >&2
+    gg_ps_allow="$(mktemp "${TMPDIR:-/tmp}/git-guard-private-shapes.XXXXXX")" || {
+      gg_ps_allow=""
+      printf '%s\n' "git-guard BLOCKED: the private-shapes check could not create a temporary file in ${TMPDIR:-/tmp}. $gg_scan_kept" >&2
       exit 1
     }
+    if [ "$gg_scan_history" = 1 ]; then gg_ps_from="$gg_scan_targets"; else gg_ps_from="--cached"; fi
+    gg_ps_status=0
+    # shellcheck disable=SC2086  # validated full commit SHAs, one per word
+    git grep --no-color --no-column --full-name --no-recurse-submodules -a -n -F -e '' $gg_ps_from \
+      -- ':(top,literal).git-guard/private-shapes-allow' > "$gg_ps_allow" 2>/dev/null || gg_ps_status=$?
+    # 1 means no such file, which is normal.
+    if [ "$gg_ps_status" -gt 1 ]; then
+      printf '%s\n' "git-guard BLOCKED: the private-shapes check could not read .git-guard/private-shapes-allow from git (status $gg_ps_status). $gg_scan_kept" >&2
+      exit 1
+    fi
   fi
   # Holds ADDED diff lines (repository content, never denylist values), as
   # `commit<TAB>file<TAB>line<TAB>content`. mktemp makes it 0600, unpredictable.
@@ -817,7 +830,8 @@ gg_pv_match() {
       return kind
     }
     # --- reviewed exceptions (.git-guard/private-shapes-allow) --------------
-    # An address without a /len is its own /32 or /128.
+    # An address without a /len is its own /32 or /128. Every table is keyed by
+    # commit (empty for a staged scan); `at` is the commit of the current line.
     function v4num(m,   o) {
       if (m !~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/) return -1
       split(m, o, ".")
@@ -843,7 +857,7 @@ gg_pv_match() {
     }
     function allowed4(m,   i, x) {
       x = v4num(m)
-      for (i = 1; i <= n4; i++) if (int(x / div4[i]) == net4[i]) return 1
+      for (i = 1; i <= n4[at]; i++) if (int(x / div4[at, i]) == net4[at, i]) return 1
       return 0
     }
     # Whole hex digits first, then the one that a /len splits.
@@ -854,33 +868,36 @@ gg_pv_match() {
     }
     function digit(x, i) { return index("0123456789abcdef", substr(x, i, 1)) - 1 }
     function allowed6(m,   i, x) {
-      if (!n6 || (x = v6hex(m)) == "") return 0
-      for (i = 1; i <= n6; i++) if (samenet6(x, net6[i], len6[i])) return 1
+      if (!n6[at] || (x = v6hex(m)) == "") return 0
+      for (i = 1; i <= n6[at]; i++) if (samenet6(x, net6[at, i], len6[at, i])) return 1
       return 0
     }
     # Anything that is not an IP address, CIDR or MAC is named by line number
     # and ignored, which only makes the check stricter.
-    function addallow(e, line,   p, net, len, x) {
-      if ((x = machex(e)) != "") { allowmac[x] = 1; return }
+    function addallow(c, e, line,   p, net, len, x, i) {
+      if ((x = machex(e)) != "") { allowmac[c, x] = 1; return }
       p = index(e, "/"); net = p ? substr(e, 1, p - 1) : e; len = p ? substr(e, p + 1) : ""
       if (!p || len ~ /^[0-9][0-9]?[0-9]?$/) {
         x = v4num(net); if (!p && x >= 0) len = 32
-        if (x >= 0 && len + 0 <= 32) { n4++; div4[n4] = 2 ^ (32 - len); net4[n4] = int(x / div4[n4]); return }
+        if (x >= 0 && len + 0 <= 32) { i = ++n4[c]; div4[c, i] = 2 ^ (32 - len); net4[c, i] = int(x / div4[c, i]); return }
         x = x < 0 ? v6hex(net) : ""; if (!p) len = 128
-        if (x != "" && len + 0 <= 128) { n6++; net6[n6] = x; len6[n6] = len + 0; return }
+        if (x != "" && len + 0 <= 128) { i = ++n6[c]; net6[c, i] = x; len6[c, i] = len + 0; return }
       }
+      if (told[line, e]++) return
       printf "git-guard WARN: .git-guard/private-shapes-allow line %d is not an IP address, CIDR or MAC; ignored.\n", line > "/dev/stderr"
     }
-    # The text is `git cat-file --batch` output. Its headers (`<oid> blob <size>`,
-    # `<name> missing`) start a new file, and no entry can look like one.
-    function readallow(text,   a, n, i, line, e) {
-      n = split(text, a, "\n"); line = 0
-      for (i = 1; i <= n; i++) {
-        e = a[i]; sub(/\r$/, "", e); line++
-        if (e ~ /^[0-9a-f]+ blob [0-9]+$/ || e ~ /^[^#]*:\.git-guard\/private-shapes-allow missing$/) { line = 0; continue }
-        sub(/#.*/, "", e); e = tolower(trim(e))
-        if (e != "") addallow(e, line)
+    # Reads `[<commit>:]<path>:<line>:<content>`. Returns 0 on a read error.
+    function readallow(f,   path, raw, p, c, e, line, rc) {
+      path = ".git-guard/private-shapes-allow:"; rc = 0
+      while (f != "" && (rc = (getline raw < f)) > 0) {
+        p = index(raw, path); c = p > 1 ? substr(raw, 1, p - 2) : ""
+        e = substr(raw, p + length(path)); p = index(e, ":")
+        line = substr(e, 1, p - 1); e = substr(e, p + 1)
+        sub(/\r$/, "", e); sub(/#.*/, "", e); e = tolower(trim(e))
+        if (e != "") addallow(c, e, line)
       }
+      if (f != "" && rc >= 0) close(f)
+      return rc >= 0
     }
     function docmac(h) { return substr(h, 1, 10) == "00005e0053" || h == "ffffffffffff" || h == "000000000000" }
     function mackind(s,   off, m, pre, post, h) {
@@ -892,14 +909,14 @@ gg_pv_match() {
         off = off + RSTART
         if (pre ~ /[0-9a-z:-]/ || post ~ /[0-9a-z:-]/) continue
         h = machex(m)
-        if (h != "" && !docmac(h) && !(h in allowmac)) return "MAC address"
+        if (h != "" && !docmac(h) && !((at, h) in allowmac)) return "MAC address"
       }
       off = 0
       while (match(substr(s, off + 1), /(enx|wlx)[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]/)) {
         m = substr(s, off + RSTART + 3, 12)
         post = substr(s, off + RSTART + RLENGTH, 1)
         off = off + RSTART
-        if (post ~ /[0-9a-f]/ || docmac(m) || (m in allowmac)) continue
+        if (post ~ /[0-9a-f]/ || docmac(m) || ((at, m) in allowmac)) continue
         return "MAC-named interface (enx/wlx)"
       }
       return ""
@@ -954,8 +971,8 @@ gg_pv_match() {
       return memo[key]
     }
     BEGIN {
-      mode = ENVIRON["GG_PS_MODE"]; n4 = 0; n6 = 0
-      readallow(ENVIRON["GG_PS_ALLOW"])
+      mode = ENVIRON["GG_PS_MODE"]
+      if (!readallow(ENVIRON["GG_PS_ALLOW"])) { bad = 4; exit 4 }
       f = ENVIRON["GG_PV_FILE"]; nv = 0; n = 0; rc = 0
       while (f != "" && (rc = (getline raw < f)) > 0) {
         n++
@@ -988,7 +1005,7 @@ gg_pv_match() {
       t = index(rec, "\t"); fn = substr(rec, 1, t - 1); rec = substr(rec, t + 1)
       t = index(rec, "\t"); ln = substr(rec, 1, t - 1); s = tolower(substr(rec, t + 1))
       where = (c == "" ? "." : " in commit " c ", which is being pushed.")
-      winner = decision(s)
+      at = c; winner = decision(s)
       if (winner) {
         hits++
         if (hits <= 20)
@@ -1019,6 +1036,7 @@ if [ -n "$gg_pv_added" ]; then
   if [ "$gg_pv_status" != 0 ]; then
     case "$gg_pv_status" in
       3) gg_pv_why="it read fewer added lines than were recorded in $gg_pv_added (truncated temporary file)" ;;
+      4) gg_pv_why="it could not read the exceptions copied to $gg_ps_allow" ;;
       *) gg_pv_why="status $gg_pv_status reading $gg_pv_file" ;;
     esac
     printf '%s\n' "git-guard BLOCKED: the private-values check failed ($gg_pv_why), so the added lines were not checked. $gg_scan_kept" >&2
@@ -1030,7 +1048,7 @@ if [ -n "$gg_pv_added" ]; then
       printf '%s\n' "  Lines with a private value match $gg_pv_file (real host IPs, MACs or host-key fingerprints). Read the value from local config and commit an example with documentation values instead (192.0.2.0/24, 00:00:5E:00:53:xx)." >&2 ;;
     esac
     case "$gg_pv_hits" in *", not in .git-guard/private-shapes-allow"*)
-      printf '%s\n' "  This repository sets gitGuard.privateShapes to block, so a private-network address (RFC 1918, CGNAT, ULA) must come from local config or be a documentation value. If it names no real host, add it to the tracked .git-guard/private-shapes-allow in the same commit, for review." >&2 ;;
+      printf '%s\n' "  This repository sets gitGuard.privateShapes to block, so a private-network address (RFC 1918, CGNAT, ULA) must come from local config or be a documentation value. If it names no real host, add it to the tracked .git-guard/private-shapes-allow in the same commit or an earlier one, for review." >&2 ;;
     esac
     if [ "$gg_scan_history" = 1 ]; then
       printf '%s\n' "  Nothing was pushed. Rewrite the commit(s). The allowlist pragma does not apply." >&2

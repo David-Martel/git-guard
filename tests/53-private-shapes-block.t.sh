@@ -172,6 +172,47 @@ t_case_private_shapes_block() {
   c="$(_pv_commit "$r" "fixture: allowlisted in the same commit")" || t_fail "fixture commit"
   _ps_scan "$r" block --commits "$c"; _ps_expect_pass "--commits reads the allowlist from the pushed commit"
 
+  # Each pushed commit answers to its own allowlist. An exception that the next
+  # commit removes must not cover that commit, or it would be gone from the
+  # final diff. Control: the same address passes while the exception is there.
+  _pv_stage "$r" first.conf "gateway 10.20.30.40"
+  _ps_allow "$r" "10.20.30.40"
+  a="$(_pv_commit "$r" "fixture: exception and its address")" || t_fail "fixture commit"
+  # Other text, or Git reports a rename and no added line.
+  _pv_stage "$r" second.conf "the backup site still uses 10.20.30.40"
+  _ps_allow "$r" "# none"
+  b="$(_pv_commit "$r" "fixture: exception removed, address added again")" || t_fail "fixture commit"
+  _ps_scan "$r" block --commits "$a"; _ps_expect_pass "control: the commit that holds the exception"
+  for _ps_order in "$a $b" "$b $a"; do
+    # shellcheck disable=SC2086  # two commit ids
+    _ps_scan "$r" block --commits $_ps_order
+    case "$_pv_out" in *first.conf*) _ps_k=0 ;; *"in second.conf:1, not in .git-guard/private-shapes-allow in commit $b"*) _ps_k=1 ;; *) _ps_k=0 ;; esac
+    if [ "$_pv_rc" = 1 ] && [ "$_ps_k" = 1 ]; then t_ok "blocks: an exception covers only its own commit"
+    else t_fail "blocks: an exception covers only its own commit (rc=$_pv_rc, right_commit=$_ps_k)"; fi
+  done
+
+  # 200 commits with a 1 KB allowlist hold more text than one environment
+  # string may (128 KiB on Linux). fast-import builds them in one process.
+  awk 'BEGIN {
+    list = "10.20.30.40\n"; while (length(list) < 1000) list = list "# why this exception is fine\n"
+    for (i = 1; i <= 200; i++) {
+      printf "commit refs/heads/many\ncommitter T <t@example.invalid> %d +0000\ndata 1\nx\n", 1000000000 + i
+      line = "gateway 10.20.30.4" (i == 77 ? "1" : "0") "\n"
+      printf "M 100644 inline .git-guard/private-shapes-allow\ndata %d\n%s\n", length(list), list
+      printf "M 100644 inline f%d.conf\ndata %d\n%s\n", i, length(line), line
+    }
+  }' | ( cd "$r" && git fast-import --quiet ) || t_fail "fixture: 200 commits"
+  many="$(cd "$r" && git rev-list many | tr '\n' ' ')"
+  bad="$(cd "$r" && git log --format=%H many -- f77.conf)"
+  # shellcheck disable=SC2086  # commit ids
+  _ps_scan "$r" block --commits $many
+  if [ "$_pv_rc" = 1 ] && [ "$(printf '%s\n' "$_pv_out" | grep -c 'BLOCKED: private IPv4')" = 1 ]; then
+    case "$_pv_out" in *"in commit $bad"*) t_ok "blocks: the one bad commit of 200" ;; *) t_fail "blocks: the one bad commit of 200 (wrong commit)" ;; esac
+  else t_fail "blocks: the one bad commit of 200 (rc=$_pv_rc)"; fi
+  # shellcheck disable=SC2046  # commit ids
+  _ps_scan "$r" block --commits $(printf '%s' "$many" | sed "s/$bad//")
+  _ps_expect_pass "control: the other 199 commits"
+
   rm -rf "$r/.git-guard"
   gg_rmrepo "$r"
   return 0

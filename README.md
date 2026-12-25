@@ -192,8 +192,9 @@ line, with `#` comments:
 100.64.0.0/10   # the tailnet range itself, in the ACL examples
 ```
 
-The exception counts only once it is staged, and at pre-push only from the
-commits being pushed, so it always appears in the change under review.
+The exception counts only once it is staged. At pre-push each commit is checked
+against its own copy of the file, so an exception that a commit removes no
+longer covers that commit or later ones.
 
 ### Backlog hygiene limits
 
