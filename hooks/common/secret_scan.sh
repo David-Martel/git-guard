@@ -528,10 +528,12 @@ if [ -n "$gg_pv_list" ] || [ "$gg_ps_mode" = block ]; then
       printf '%s\n' "git-guard BLOCKED: the private-shapes check could not create a temporary file in ${TMPDIR:-/tmp}. $gg_scan_kept" >&2
       exit 1
     }
-    if [ "$gg_scan_history" = 1 ]; then gg_ps_from="$gg_scan_targets"; else gg_ps_from="--cached"; fi
-    gg_ps_status=0
+    # The empty pattern matches every line. git grep takes options only before
+    # it and commits only after it. The arguments were read above.
     # shellcheck disable=SC2086  # validated full commit SHAs, one per word
-    git grep --no-color --no-column --full-name --no-recurse-submodules -a -n -F -e '' $gg_ps_from \
+    if [ "$gg_scan_history" = 1 ]; then set -- '' $gg_scan_targets; else set -- --cached ''; fi
+    gg_ps_status=0
+    git grep --no-color --no-column --full-name --no-recurse-submodules -a -n -F "$@" \
       -- ':(top,literal).git-guard/private-shapes-allow' > "$gg_ps_allow" 2>/dev/null || gg_ps_status=$?
     # 1 means no such file, which is normal.
     if [ "$gg_ps_status" -gt 1 ]; then
