@@ -92,6 +92,9 @@ export GIT_GUARD_RULE_CACHE="$GG_T_TMPROOT/qa-rules"
 # file that does not exist, so a fleet host's real list never decides a result.
 # tests/49-private-values.t.sh passes its own fixture lists explicitly.
 export GIT_GUARD_PRIVATE_VALUES_FILE="$GG_T_TMPROOT/no-private-values"
+# Likewise a host's own gitGuard.privateShapes=block must not fail unrelated
+# cases. tests/53-private-shapes-block.t.sh sets the mode for each scan.
+export GIT_GUARD_PRIVATE_SHAPES=warn
 # shellcheck disable=SC2064  # expand GG_T_TMPROOT now (trap fires after vars may change)
 trap "rm -rf \"$GG_T_TMPROOT\"" EXIT
 # INT and TERM must EXIT, which runs the EXIT trap above. They used to share the cleanup trap,
@@ -227,6 +230,7 @@ t_case_posix_tool_path
 t_case_secret_scan_diff_parsing
 t_case_private_values
 t_case_private_values_shapes
+t_case_private_shapes_block
 t_case_heredoc_pipe_window
 t_case_workflow_fork_guard
 t_case_prepush_cache
