@@ -167,15 +167,33 @@ same check runs at pre-push over every commit the push publishes (the
 `--commits` scan), and the denylist values are read only by the matcher itself:
 never passed on a command line, in the environment, or through a temporary file.
 
-Where a list exists, added lines that match no entry are also checked for
-private-network **shapes** and get a **warning** (never a block): RFC 1918 and
-CGNAT/tailnet (`100.64.0.0/10`) IPv4, ULA IPv6, link-local IPv6 with an
-interface ID (including compressed or full host addresses), MAC addresses and `enx`/`wlx` MAC-named interfaces. The warning
-names `path:line` and the kind of value, never the value, and stops at 10
-lines plus a count. Documentation values (RFC 5737, RFC 3849,
-`00:00:5E:00:53:xx`) and the bare network addresses of those ranges do not
-warn. A warning means a real value may be missing from your list: move it to
-local config and add it to the list.
+Added lines that match no entry are also checked for private-network
+**shapes**: RFC 1918 and CGNAT/tailnet (`100.64.0.0/10`) IPv4, ULA IPv6,
+link-local IPv6 with an interface ID (including compressed or full host
+addresses), MAC addresses and `enx`/`wlx` MAC-named interfaces. Documentation
+values (RFC 5737, RFC 3849, `00:00:5E:00:53:xx`) and the bare network addresses
+of those ranges never count. A report names `path:line` and the kind of value,
+never the value. `git config gitGuard.privateShapes` sets the mode.
+`GIT_GUARD_PRIVATE_SHAPES` wins over it, and any other value blocks:
+
+| Mode | Effect |
+|---|---|
+| `warn` (default) | Where a private-values list exists, each shape gets a **warning**, up to 10 lines plus a count. A real value may be missing from your list: move it to local config and add it to the list. |
+| `block` | With or without a list, an RFC 1918, CGNAT or ULA address **blocks** the commit, and the pushed range at pre-push. MACs and link-local addresses still only warn. |
+| `off` | No shape check. The private-values list still applies. |
+
+Use `block` in a repository that should never hold such an address, for example
+a public one: `git config gitGuard.privateShapes block`. Git does not carry
+this setting to other clones. An address that names no real host goes into the
+tracked `.git-guard/private-shapes-allow`, one IP address, CIDR range or MAC per
+line, with `#` comments:
+
+```text
+100.64.0.0/10   # the tailnet range itself, in the ACL examples
+```
+
+The exception counts only once it is staged, and at pre-push only from the
+commits being pushed, so it always appears in the change under review.
 
 ### Backlog hygiene limits
 

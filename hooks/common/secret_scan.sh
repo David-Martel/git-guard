@@ -71,7 +71,8 @@
 #     entries (::, ::1, 0.0.0.0, 127.0.0.1, broadcast, fe80::, fc00::,
 #     fd00::, with or without /len) are skipped with a warning. Lines that
 #     match nothing are checked for private-network SHAPES (RFC 1918, CGNAT,
-#     ULA, MACs, enx<mac>), which only WARN. The pragma does NOT exempt a
+#     ULA, MACs, enx<mac>), which WARN, or BLOCK with gitGuard.privateShapes
+#     set to block. The pragma does NOT exempt a
 #     private value, and a hit reports file:line and the LABEL only -- never
 #     the value, because agent transcripts capture hook output. Values reach
 #     the matcher only by awk reading the file itself: never argv, the
@@ -487,10 +488,43 @@ if [ -z "$gg_pv_file" ]; then
 fi
 # A symlink counts as present even when its target is missing (-e follows the
 # link): a dangling link must block as unreadable, not skip the check.
+gg_pv_list=""   # the list when it exists; the matcher reads none when empty
 if [ -n "$gg_pv_file" ] && { [ -e "$gg_pv_file" ] || [ -L "$gg_pv_file" ]; }; then
   if [ ! -f "$gg_pv_file" ] || [ ! -r "$gg_pv_file" ]; then
     printf '%s\n' "git-guard BLOCKED: the private-values file $gg_pv_file exists but cannot be read (a directory, a dangling symlink or no read permission), so the added lines cannot be checked against it. Fix it or move it aside. $gg_scan_kept" >&2
     exit 1
+  fi
+  gg_pv_list="$gg_pv_file"
+fi
+
+# --- private-network shapes: mode and reviewed exceptions --------------------
+# gitGuard.privateShapes (env GIT_GUARD_PRIVATE_SHAPES beats it; empty means
+# unset): `warn` (default) reports shapes on added lines when a private-values
+# list exists; `block` also fails on an RFC 1918, CGNAT or ULA address, with or
+# without a list (MACs and link-local still warn); `off` skips the shape pass.
+# Any other value blocks: a mistyped setting must not quietly weaken the check.
+gg_ps_mode="${GIT_GUARD_PRIVATE_SHAPES:-}"
+[ -n "$gg_ps_mode" ] || gg_ps_mode="$(git config --get gitGuard.privateShapes 2>/dev/null || true)"
+case "$gg_ps_mode" in
+  ""|warn) gg_ps_mode=warn ;;
+  block|off) ;;
+  *)
+    printf '%s\n' "git-guard BLOCKED: gitGuard.privateShapes (or GIT_GUARD_PRIVATE_SHAPES) must be warn, block or off. $gg_scan_kept" >&2
+    exit 1 ;;
+esac
+gg_ps_allow=""
+if [ -n "$gg_pv_list" ] || [ "$gg_ps_mode" = block ]; then
+  # Exceptions live in the tracked .git-guard/private-shapes-allow (one IP, CIDR
+  # or MAC per line, `#` comments), so each one can be reviewed. A staged scan
+  # reads the index and a push scan the pushed commits, never the working tree:
+  # an uncommitted edit exempts nothing. A missing file prints `<name> missing`.
+  if [ "$gg_ps_mode" != off ]; then
+    # shellcheck disable=SC2086  # validated full commit SHAs, one per word
+    gg_ps_allow="$(if [ "$gg_scan_history" = 1 ]; then printf '%s:.git-guard/private-shapes-allow\n' $gg_scan_targets
+      else printf '%s\n' ':.git-guard/private-shapes-allow'; fi | git cat-file --batch 2>/dev/null)" || {
+      printf '%s\n' "git-guard BLOCKED: the private-shapes check could not read .git-guard/private-shapes-allow from git. $gg_scan_kept" >&2
+      exit 1
+    }
   fi
   # Holds ADDED diff lines (repository content, never denylist values), as
   # `commit<TAB>file<TAB>line<TAB>content`. mktemp makes it 0600, unpredictable.
@@ -628,7 +662,7 @@ fi
 # line, never the value. Exit 2 when the list cannot be read, 3 when it read
 # fewer recorded lines than the walk wrote (a truncated spool).
 gg_pv_match() {
-  GG_PV_FILE="$gg_pv_file" GG_PV_LINES="$gg_pv_n" awk '
+  GG_PV_FILE="$gg_pv_list" GG_PV_LINES="$gg_pv_n" GG_PS_MODE="$gg_ps_mode" GG_PS_ALLOW="$gg_ps_allow" awk '
     function word(c) { return c ~ /^[A-Za-z0-9_]$/ }
     function trim(s) { sub(/^[ \t]+/, "", s); sub(/[ \t]+$/, "", s); return s }
     # anyw = 1: match as a plain substring, with no token boundary.
@@ -722,14 +756,14 @@ gg_pv_match() {
         b == "fc00" || b == "fc00:" || b == "fc00::" || \
         b == "fd00" || b == "fd00:" || b == "fd00::"
     }
-    # --- shape pass (WARN only) ---------------------------------------------
+    # --- shape pass (WARN, or BLOCK in block mode) --------------------------
     # A real value the list does not (yet) hold has no exact match, so added
     # lines are also checked for private-network SHAPES: RFC 1918 and CGNAT
     # (tailnet) IPv4, ULA and link-local-with-interface-ID IPv6, MACs and
     # enx/wlx<mac> interface names. Documentation values (RFC 5737, RFC 3849,
     # 00:00:5E:00:53:xx) and the bare network addresses of those ranges do
-    # not warn. A shape only warns: plenty of code legitimately holds
-    # 10.0.0.1. shape() returns the kind, never the value.
+    # not count. Only block mode fails on one: plenty of code legitimately
+    # holds 10.0.0.1. shape() returns the kind, never the value.
     function octet(o) { return o ~ /^[0-9]+$/ && o + 0 <= 255 }
     function v4kind(s,   off, m, pre, post, o, a, b) {
       off = 0
@@ -743,8 +777,9 @@ gg_pv_match() {
         if (!(octet(o[1]) && octet(o[2]) && octet(o[3]) && octet(o[4]))) continue
         if (m == "10.0.0.0" || m == "172.16.0.0" || m == "192.168.0.0" || m == "100.64.0.0") continue
         a = o[1] + 0; b = o[2] + 0
-        if (a == 10 || (a == 172 && b >= 16 && b <= 31) || (a == 192 && b == 168)) return "private IPv4 address"
-        if (a == 100 && b >= 64 && b <= 127) return "CGNAT/tailnet IPv4 address"
+        if (!(a == 10 || (a == 172 && b >= 16 && b <= 31) || (a == 192 && b == 168) || (a == 100 && b >= 64 && b <= 127))) continue
+        if (allowed4(m)) continue
+        return a == 100 ? "CGNAT/tailnet IPv4 address" : "private IPv4 address"
       }
       return ""
     }
@@ -768,17 +803,84 @@ gg_pv_match() {
       }
       return host
     }
-    function v6kind(s,   off, m, pre) {
-      off = 0
+    # A link-local address only ever warns, so keep looking for a ULA after one.
+    function v6kind(s,   off, m, pre, kind) {
+      off = 0; kind = ""
       while (match(substr(s, off + 1), /f[c-e][0-9a-f][0-9a-f]:[0-9a-f:]+/)) {
         m = substr(s, off + RSTART, RLENGTH)
         pre = off + RSTART > 1 ? substr(s, off + RSTART - 1, 1) : ""
         off = off + RSTART + RLENGTH - 1
-        if (pre ~ /[0-9a-z:]/ || !v6host(m)) continue
+        if (pre ~ /[0-9a-z:]/ || !v6host(m) || allowed6(m)) continue
         if (m ~ /^f[cd]/) return "private (ULA) IPv6 address"
-        if (m ~ /^fe[89ab]/) return "IPv6 link-local address with an interface ID"
+        if (m ~ /^fe[89ab]/) kind = "IPv6 link-local address with an interface ID"
       }
-      return ""
+      return kind
+    }
+    # --- reviewed exceptions (.git-guard/private-shapes-allow) --------------
+    # An address without a /len is its own /32 or /128.
+    function v4num(m,   o) {
+      if (m !~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/) return -1
+      split(m, o, ".")
+      if (!(octet(o[1]) && octet(o[2]) && octet(o[3]) && octet(o[4]))) return -1
+      return ((o[1] * 256 + o[2]) * 256 + o[3]) * 256 + o[4]
+    }
+    # The 32 hex digits of an IPv6 address, or "" for anything else.
+    function v6hex(m,   gap, head, tail, a, b, nh, nt, i, out) {
+      if (m !~ /^[0-9a-f:]+$/ || !index(m, ":")) return ""
+      gap = index(m, "::"); head = m; tail = ""
+      if (gap) { head = substr(m, 1, gap - 1); tail = substr(m, gap + 2) }
+      if (index(tail, "::")) return ""
+      nh = split(head, a, ":"); nt = split(tail, b, ":")
+      if (gap ? nh + nt > 7 : nh != 8) return ""
+      for (i = 1; i <= nt; i++) a[8 - nt + i] = b[i]
+      out = ""
+      for (i = 1; i <= 8; i++) {
+        if (i > nh && i <= 8 - nt) a[i] = "0"
+        if (length(a[i]) < 1 || length(a[i]) > 4) return ""
+        out = out substr("0000", length(a[i]) + 1) a[i]
+      }
+      return out
+    }
+    function allowed4(m,   i, x) {
+      x = v4num(m)
+      for (i = 1; i <= n4; i++) if (int(x / div4[i]) == net4[i]) return 1
+      return 0
+    }
+    # Whole hex digits first, then the one that a /len splits.
+    function samenet6(x, y, len,   d, r) {
+      d = int(len / 4); r = 2 ^ (4 - len % 4)
+      if (substr(x, 1, d) != substr(y, 1, d)) return 0
+      return len % 4 == 0 || int(digit(x, d + 1) / r) == int(digit(y, d + 1) / r)
+    }
+    function digit(x, i) { return index("0123456789abcdef", substr(x, i, 1)) - 1 }
+    function allowed6(m,   i, x) {
+      if (!n6 || (x = v6hex(m)) == "") return 0
+      for (i = 1; i <= n6; i++) if (samenet6(x, net6[i], len6[i])) return 1
+      return 0
+    }
+    # Anything that is not an IP address, CIDR or MAC is named by line number
+    # and ignored, which only makes the check stricter.
+    function addallow(e, line,   p, net, len, x) {
+      if ((x = machex(e)) != "") { allowmac[x] = 1; return }
+      p = index(e, "/"); net = p ? substr(e, 1, p - 1) : e; len = p ? substr(e, p + 1) : ""
+      if (!p || len ~ /^[0-9][0-9]?[0-9]?$/) {
+        x = v4num(net); if (!p && x >= 0) len = 32
+        if (x >= 0 && len + 0 <= 32) { n4++; div4[n4] = 2 ^ (32 - len); net4[n4] = int(x / div4[n4]); return }
+        x = x < 0 ? v6hex(net) : ""; if (!p) len = 128
+        if (x != "" && len + 0 <= 128) { n6++; net6[n6] = x; len6[n6] = len + 0; return }
+      }
+      printf "git-guard WARN: .git-guard/private-shapes-allow line %d is not an IP address, CIDR or MAC; ignored.\n", line > "/dev/stderr"
+    }
+    # The text is `git cat-file --batch` output. Its headers (`<oid> blob <size>`,
+    # `<name> missing`) start a new file, and no entry can look like one.
+    function readallow(text,   a, n, i, line, e) {
+      n = split(text, a, "\n"); line = 0
+      for (i = 1; i <= n; i++) {
+        e = a[i]; sub(/\r$/, "", e); line++
+        if (e ~ /^[0-9a-f]+ blob [0-9]+$/ || e ~ /^[^#]*:\.git-guard\/private-shapes-allow missing$/) { line = 0; continue }
+        sub(/#.*/, "", e); e = tolower(trim(e))
+        if (e != "") addallow(e, line)
+      }
     }
     function docmac(h) { return substr(h, 1, 10) == "00005e0053" || h == "ffffffffffff" || h == "000000000000" }
     function mackind(s,   off, m, pre, post, h) {
@@ -790,14 +892,14 @@ gg_pv_match() {
         off = off + RSTART
         if (pre ~ /[0-9a-z:-]/ || post ~ /[0-9a-z:-]/) continue
         h = machex(m)
-        if (h != "" && !docmac(h)) return "MAC address"
+        if (h != "" && !docmac(h) && !(h in allowmac)) return "MAC address"
       }
       off = 0
       while (match(substr(s, off + 1), /(enx|wlx)[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]/)) {
         m = substr(s, off + RSTART + 3, 12)
         post = substr(s, off + RSTART + RLENGTH, 1)
         off = off + RSTART
-        if (post ~ /[0-9a-f]/ || docmac(m)) continue
+        if (post ~ /[0-9a-f]/ || docmac(m) || (m in allowmac)) continue
         return "MAC-named interface (enx/wlx)"
       }
       return ""
@@ -852,8 +954,10 @@ gg_pv_match() {
       return memo[key]
     }
     BEGIN {
-      f = ENVIRON["GG_PV_FILE"]; nv = 0; n = 0
-      while ((rc = (getline raw < f)) > 0) {
+      mode = ENVIRON["GG_PS_MODE"]; n4 = 0; n6 = 0
+      readallow(ENVIRON["GG_PS_ALLOW"])
+      f = ENVIRON["GG_PV_FILE"]; nv = 0; n = 0; rc = 0
+      while (f != "" && (rc = (getline raw < f)) > 0) {
         n++
         sub(/\r$/, "", raw)
         if (raw ~ /^[ \t]*(#|$)/) continue
@@ -874,7 +978,7 @@ gg_pv_match() {
         } else add(v, l, 0)
       }
       if (rc < 0) { bad = 2; exit 2 }
-      close(f)
+      if (f != "") close(f)
     }
     # Record: commit (empty for a staged scan) TAB file TAB line TAB content.
     # Content is last, so a TAB inside it stays content.
@@ -889,7 +993,13 @@ gg_pv_match() {
         hits++
         if (hits <= 20)
           printf "git-guard BLOCKED: private value in %s:%s (%s)%s\n", fn, ln, lab[winner], where
-      } else if ((k = shape(s)) != "") {
+      } else if (mode == "off" || (k = shape(s)) == "") {
+        next
+      } else if (mode == "block" && k !~ /^(MAC|IPv6 link-local)/) {
+        hits++
+        if (hits <= 20)
+          printf "git-guard BLOCKED: %s in %s:%s, not in .git-guard/private-shapes-allow%s\n", k, fn, ln, where
+      } else {
         warns++
         if (warns <= 10)
           printf "git-guard WARN: %s:%s has a %s that is not in the private-values list%s If it is a real host value, move it to local config and add it to the list.\n", \
@@ -911,15 +1021,21 @@ if [ -n "$gg_pv_added" ]; then
       3) gg_pv_why="it read fewer added lines than were recorded in $gg_pv_added (truncated temporary file)" ;;
       *) gg_pv_why="status $gg_pv_status reading $gg_pv_file" ;;
     esac
-    printf '%s\n' "git-guard BLOCKED: the private-values check failed ($gg_pv_why), so the added lines were not checked against the list. $gg_scan_kept" >&2
+    printf '%s\n' "git-guard BLOCKED: the private-values check failed ($gg_pv_why), so the added lines were not checked. $gg_scan_kept" >&2
     exit 1
   fi
   if [ -n "$gg_pv_hits" ]; then
     printf '%s\n' "$gg_pv_hits" >&2
+    case "$gg_pv_hits" in *"BLOCKED: private value in "*)
+      printf '%s\n' "  Lines with a private value match $gg_pv_file (real host IPs, MACs or host-key fingerprints). Read the value from local config and commit an example with documentation values instead (192.0.2.0/24, 00:00:5E:00:53:xx)." >&2 ;;
+    esac
+    case "$gg_pv_hits" in *", not in .git-guard/private-shapes-allow"*)
+      printf '%s\n' "  This repository sets gitGuard.privateShapes to block, so a private-network address (RFC 1918, CGNAT, ULA) must come from local config or be a documentation value. If it names no real host, add it to the tracked .git-guard/private-shapes-allow in the same commit, for review." >&2 ;;
+    esac
     if [ "$gg_scan_history" = 1 ]; then
-      printf '%s\n' "  These lines carry values listed in $gg_pv_file (real host IPs, MACs or host-key fingerprints). Nothing was pushed. Rewrite the commit(s) to read the value from local config and commit an example with documentation values instead (192.0.2.0/24, 00:00:5E:00:53:xx). The allowlist pragma does not apply." >&2
+      printf '%s\n' "  Nothing was pushed. Rewrite the commit(s). The allowlist pragma does not apply." >&2
     else
-      printf '%s\n' "  These lines carry values listed in $gg_pv_file (real host IPs, MACs or host-key fingerprints). Your changes are STAGED but UNCOMMITTED — do NOT 'git reset --hard'. Read the value from local config, commit an example with documentation values instead (192.0.2.0/24, 00:00:5E:00:53:xx), re-stage and re-commit. The allowlist pragma does not apply. Verify: git log -1 --pretty='%h %G? %s'" >&2
+      printf '%s\n' "  Your changes are STAGED but UNCOMMITTED — do NOT 'git reset --hard'. Fix the lines, re-stage and re-commit. The allowlist pragma does not apply. Verify: git log -1 --pretty='%h %G? %s'" >&2
     fi
     exit 1
   fi
