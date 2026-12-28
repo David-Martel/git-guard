@@ -634,8 +634,11 @@ DIFF_FLAGS = (
 
 
 def diff_changes(repo: Path, *args: str) -> Dict[str, Set[int]]:
+    # Match mandate_native.sh on CRLF conversions without filtering whole-file paths.
     changes = parse_changed_lines(
-        git(repo, *DIFF_FLAGS, *args).decode("utf-8", "surrogateescape")
+        git(repo, *DIFF_FLAGS, "--ignore-cr-at-eol", *args).decode(
+            "utf-8", "surrogateescape"
+        )
     )
     # Pure renames have no +++ header. Keep their destinations for whole-file
     # BLOCK rules, with no added lines for changed-only findings or warnings.
