@@ -1367,7 +1367,9 @@ Both [the Rust-only staged path](../hooks/common/mandate_native.sh) and
 full path list separately. A file changed only by line endings still gets
 whole-file `block` checks. Run `sh tests/run.sh mandate_crlf` to exercise
 [all three routes](../tests/32-quality-mandate.t.sh) with real Git snapshots
-and ast-grep, including a new panic next to an inherited one.
+and ast-grep, including a new panic next to an inherited one. The
+[review record](MANDATE_CRLF_REVIEW.json) ties the selector and scanner
+sources to the tested commit.
 
 During a staged merge, [staged_changes](../hooks/common/mandate_scan.py) reads the
 per-worktree `MERGE_HEAD` and verifies HEAD and every merge parent. Only index
