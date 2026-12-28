@@ -8,7 +8,7 @@
 #
 # This is the changed-line half. The whole-file panic set in rules-examples/
 # rust/panics/ still follows `astgrep_panics` (default warn) in qa_gate.sh.
-# Test code is exempt: inline `#[cfg(test)]` modules and `#[test]` /
+# Test code is exempt: inline `#[cfg(test)]` modules or functions and `#[test]` /
 # `#[tokio::test]` functions here, and tests/, benches/, examples/, *_test.rs
 # and build.rs by path in mandate_scan.sh.
 id: mandate-rust-panic
@@ -20,9 +20,21 @@ rule:
     - any:
         - pattern: $EXPR.unwrap()
         - pattern: $EXPR.expect($$$ARGS)
-        - pattern: panic!($$$ARGS)
-        - pattern: todo!($$$ARGS)
-        - pattern: unimplemented!($$$ARGS)
+        - pattern: $EXPR.unwrap_err()
+        - pattern: $EXPR.expect_err($$$ARGS)
+        - kind: call_expression
+          has:
+            field: function
+            regex: '^(::\s*)?((std|core)\s*::\s*)?((result\s*::\s*)?Result\s*::\s*(unwrap|expect)(_err)?|(option\s*::\s*)?Option\s*::\s*(unwrap|expect))$'
+        - kind: call_expression
+          has:
+            field: function
+            regex: '^(::\s*)?std\s*::\s*panic\s*::\s*panic_any(\s*::\s*<.*>)?$'
+        # Match the macro name independently of the token-tree delimiter.
+        - kind: macro_invocation
+          has:
+            field: macro
+            regex: '^(::\s*)?((std|core)\s*::\s*)?(panic|todo|unimplemented|unreachable)$'
     - not:
         inside:
           kind: mod_item
@@ -31,9 +43,12 @@ rule:
             # Search this item's attribute stack, never an earlier item.
             stopBy:
               not:
-                kind: attribute_item
+                any:
+                  - kind: attribute_item
+                  - kind: line_comment
+                  - kind: block_comment
             kind: attribute_item
-            regex: 'cfg\(\s*test\s*\)'
+            regex: '^#\[\s*cfg\s*\(\s*test\s*,?\s*\)\s*\]'
     - not:
         inside:
           kind: function_item
@@ -41,9 +56,12 @@ rule:
           follows:
             stopBy:
               not:
-                kind: attribute_item
+                any:
+                  - kind: attribute_item
+                  - kind: line_comment
+                  - kind: block_comment
             kind: attribute_item
-            regex: '^#\[\s*([A-Za-z_]+::)*test\b'
+            regex: '^#\[\s*(([A-Za-z_]+::)*test\b|cfg\s*\(\s*test\s*,?\s*\)\s*\])'
 note: |
   Propagate instead of panicking:
     let v = map.get(k).ok_or(Error::MissingKey(k.clone()))?;
