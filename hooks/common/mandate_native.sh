@@ -494,7 +494,7 @@ nm_print() {
       close(f); sub(/\r$/, "", text); gsub(/^[ \t]+|[ \t]+$/, "", text)
       if (key == "rust_panic") {
         policy = "RS-01"
-        why = "unwrap/expect/panic!/todo!/unimplemented! abort the process instead of returning an error the caller can handle. [clarius CLAUDE.md:57; vigil-audio AGENTS.md:31-38; agent-hub CLAUDE.md:253]"
+        why = "This operation can panic instead of returning a failure the caller can handle. [clarius CLAUDE.md:57; vigil-audio AGENTS.md:31-38; agent-hub CLAUDE.md:253]"
         fix = "Return a typed error (`ok_or(Error::...)?`, `map_err(...)?`)."
         id = origin; sub(/^ast-grep:/, "", id)
         debt = "append `  // ast-grep-ignore: " id "  // SAFETY: <why this is correct>` to line " line "."

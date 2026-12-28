@@ -388,8 +388,8 @@ RULES: Tuple[Rule, ...] = (
         language=Language.RUST,
         source="clarius CLAUDE.md:57; vigil-audio AGENTS.md:31-38; "
         "agent-hub CLAUDE.md:253",
-        why="unwrap/expect/panic!/todo!/unimplemented! abort the process instead "
-        "of returning an error the caller can handle.",
+        why="This operation can panic instead of returning a failure "
+        "the caller can handle.",
         fix="Return a typed error (`ok_or(Error::...)?`, `map_err(...)?`).",
     ),
 )

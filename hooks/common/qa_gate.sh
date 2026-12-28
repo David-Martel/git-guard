@@ -917,12 +917,24 @@ qa_astgrep_autofix() {
   # shellcheck disable=SC2086  # split only at newlines, as in qa_astgrep_run
   qa_ifs_lines; set -- $ag_fix_files; qa_ifs_restore
 
-  ag_pre="$($QA_SG scan -c "$QA_SGCONFIG" --json=compact -- "$@" 2>/dev/null | qa_sg_rule_ids)"
-  [ -n "$ag_pre" ] || return 0
+  ag_pre="$("$QA_SG" scan -c "$QA_SGCONFIG" --json=compact -- "$@" 2>/dev/null | qa_sg_rule_ids)"
+  # Preserve the caller's failure contract, including with custom rule packs.
+  # Only opt matched, literal IDs into -U. A panic rule must never invent a
+  # return type, an error variant or a fallback before the staged scan.
+  ag_filter=
+  while IFS= read -r ag_id; do
+    case "$ag_id" in ''|*[!a-zA-Z0-9_-]*) continue ;; esac
+    qa_panic_class "$ag_id"
+    [ -z "$QA_PCLASS" ] || continue
+    ag_filter="$ag_filter${ag_filter:+|}$ag_id"
+  done <<EOF
+$ag_pre
+EOF
+  [ -n "$ag_filter" ] || return 0
   # Capture the partial set before rewrites make fixed files appear unstaged.
   QA_ORIG_PARTIAL="$(qa_partial_files)"; QA_ORIG_PARTIAL_DONE=1
   qa_dbg "autofix pass (-U)"
-  "$QA_SG" scan -c "$QA_SGCONFIG" -U -- "$@" >/dev/null 2>&1 || true
+  "$QA_SG" scan -c "$QA_SGCONFIG" --filter "^($ag_filter)$" -U -- "$@" >/dev/null 2>&1 || true
   for ag_path do
     if ! git --literal-pathspecs diff --quiet --no-ext-diff -- "$ag_path"; then
       qa_restage_safe "$ag_path"

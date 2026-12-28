@@ -1397,10 +1397,30 @@ supplied range; this change only adjusts staged merges.
 | `literal_enum` | PY-04 | `Literal["a", "b"]` as an enum | ast-grep `mandate-literal-enum` | warn | vigil-spark rule (vigil-ai-tpm RULES.md:11 recommends `Literal`) | an Enum |
 | `magic_number` | PY-04 | unexplained numbers in comparisons | ruff `PLR2004` | warn | clarius CLAUDE.md:420-422 | a named constant or IntEnum |
 | `python_syntax` | PY-10 | a file nothing could check | ruff parse errors | changed | git-guard | fix the syntax error |
-| `rust_panic` | RS-01 | `unwrap`/`expect`/`panic!`/`todo!`/`unimplemented!` in non-test Rust | ast-grep `mandate-rust-panic` | changed | clarius CLAUDE.md:57; vigil-audio AGENTS.md:31-38; agent-hub CLAUDE.md:253 | a typed error with `?` |
+| `rust_panic` | RS-01 | `unwrap`, `expect`, their `_err` forms, `panic!`, `todo!`, `unimplemented!`, `unreachable!` and `std::panic::panic_any` in production Rust | ast-grep `mandate-rust-panic` | changed | clarius CLAUDE.md:57; vigil-audio AGENTS.md:31-38; agent-hub CLAUDE.md:253 | a typed error or an explicit recovery branch |
 
 The whole-file panic set of §4 (`astgrep_panics`, default warn) is unchanged and
 independent of `rust_panic`.
+
+[RS-01](../rules-examples/mandate/rust/mandate-rust-panic.yml) protects callers
+from unhandled failures in new production code. It requires ast-grep and checks syntax,
+including standard macro paths and common associated calls such as `Result::unwrap_err(x)`.
+Aliases, custom methods, macros that expand to a panic and failures inside dependencies
+need compiler checks and review. See the [positive and negative fixtures](../tests/27-rule-behaviour.t.sh).
+
+The [opt-in fixer](../hooks/common/qa_gate.sh) skips panic-class rule IDs, including
+heuristics, before the staged check. Only matched IDs made of ASCII letters, digits,
+underscore or hyphen are eligible. Classify custom rules in `qa_panic_class` before
+enabling fixes. Direct ast-grep invocations do not inherit this protection.
+The [mixed-fix test](../tests/02-warn-autofix.t.sh) checks the index and worktree.
+
+For adoption, audit the repository with `mandate_scan.sh --all --rev HEAD` first.
+Check skipped tools and review existing debt. Keep changed-line enforcement while
+adding scoped Clippy checks for unchecked indexing, lossy conversions and ignored
+must-use results at input boundaries. Preserve the original error with field context,
+distinguish missing optional values from invalid ones and test the caller's failure
+output. Win32 callbacks need an explicit mapping to their documented return value.
+Validate these paths in each repository's own CI before expanding scope.
 
 `except_sentinel` and `str_enum_param` are advisory by default. A syntax match
 cannot prove whether `False` is an expected classification result or whether a

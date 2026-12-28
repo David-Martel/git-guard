@@ -328,6 +328,16 @@ fn f() {}'
     'fn f(x: Option<u8>) -> u8 { x.expect("present") }' \
     "$(printf 'fn f(x: Option<u8>) -> u8 { x.unwrap_or(0) }\n#[cfg(test)]\nmod tests { fn t() { Some(1).unwrap(); } }')"
 
+  # Protects RS-01. Detects missed panic forms and exemptions leaking to
+  # production siblings. Needs ast-grep. Breadcrumb: mandate-rust-panic.yml.
+  for call in 'x.unwrap_err()' 'x.expect_err("bad")' 'std::panic!("bad")' \
+    'core :: unreachable!{}' '::std::todo![]' 'std::panic::panic_any(42)' 'unreachable!()' \
+    'std::panic::panic_any::<u32>(1)' 'Result::unwrap_err(x)' 'Option::expect(x, "bad")'; do
+    _rb_row mandate/rust/mandate-rust-panic.yml src/lib.rs \
+      "$(printf '#[cfg(test)]\nfn helper() {}\n#[cfg(not(test))]\nfn f() { %s; }' "$call")" \
+      "$(printf '#[cfg(test,)]\n// helper\n#[allow(dead_code)]\n/* unit */ fn helper() { %s; }\nfn f() { other::panic!(); x.ok_or(Missing)?; }' "$call")"
+  done
+
   # ---- security -------------------------------------------------------------
   _rb_row security/no-eval.yml src/a.js \
     'eval(code);' \
