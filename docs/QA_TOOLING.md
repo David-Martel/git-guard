@@ -1355,9 +1355,21 @@ PASSED and BLOCKED lines under a forced cp1252 stream.
 | `changed` | findings on added/modified lines **block**; old debt in a touched file does not |
 | `block` | any finding anywhere in a staged file blocks |
 
-Changed lines come from `git diff --cached -U0 -M --diff-filter=d`, with rename
-detection on so that moving a file does not turn its existing debt into "new"
-lines. A finding counts as changed when any line of its span is an added line.
+Changed lines come from `git diff --cached -U0 -M --diff-filter=d --ignore-cr-at-eol`
+for the index and the corresponding diff between commits for ranges. Rename
+detection and [Git's CR handling](https://git-scm.com/docs/git-diff/2.20.0#Documentation/git-diff.txt---ignore-cr-at-eol)
+keep moves and CRLF conversions from turning old findings into new ones. A finding
+counts as changed when any line of its span is an added line. Use a Git build
+that supports this flag. An unsupported flag fails the scan as a tool error.
+
+Both [the Rust-only staged path](../hooks/common/mandate_native.sh) and
+[the mixed and range scanner](../hooks/common/mandate_scan.py) collect the
+full path list separately. A file changed only by line endings still gets
+whole-file `block` checks. Run `sh tests/run.sh mandate_crlf` to exercise
+[all three routes](../tests/32-quality-mandate.t.sh) with real Git snapshots
+and ast-grep, including a new panic next to an inherited one. The
+[review record](MANDATE_CRLF_REVIEW.json) ties the selector and scanner
+sources to the tested commit.
 
 During a staged merge, [staged_changes](../hooks/common/mandate_scan.py) reads the
 per-worktree `MERGE_HEAD` and verifies HEAD and every merge parent. Only index

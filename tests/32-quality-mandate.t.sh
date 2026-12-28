@@ -202,6 +202,55 @@ _qm_lacks() {
   else t_ok "$3"; fi
 }
 
+# Protects: changed-line RS-01 checks across Windows line-ending conversions.
+# Detects: old debt blocking unrelated edits, lost new panics or EOL-only paths
+# disappearing from whole-file policy. Needs Git and ast-grep, plus Python and
+# ruff for the mixed-index and range routes. Breadcrumb: nm_changes in
+# hooks/common/mandate_native.sh and diff_changes in hooks/common/mandate_scan.py.
+t_case_mandate_crlf() {
+  t_begin "mandate: distinguish inherited failures from new code across CRLF conversions"
+  if ! gg_has_astgrep; then t_skip "mandate CRLF needs ast-grep"; return 0; fi
+  log="$GG_T_TMPROOT/qm-crlf.log"
+  for route in native mixed range; do
+    if [ "$route" != native ] && { ! gg_has_python || ! gg_has_ruff; }; then
+      t_skip "$route CRLF needs Python and ruff"
+      continue
+    fi
+    r="$(_qm_repo)" || { t_fail "CRLF fixture repository"; return; }
+    # Preserve both byte forms even if the host normalizes text on add.
+    _qm_put "$r" .gitattributes '*.rs -text\n'
+    _qm_put "$r" src/lib.rs 'fn old() { panic!("old"); }\r\nfn number() -> i32 { 0 }\r\n'
+    _qm_commit "$r" "inherited CRLF" || { t_fail "CRLF base"; return; }
+    base="$(git -C "$r" rev-parse HEAD)"
+    if [ "$route" = mixed ]; then _qm_put "$r" marker.py '# select the mixed scanner\n'; fi
+    for scenario in edit new whole; do
+      case "$scenario" in
+        edit) want=0; content='fn old() { panic!("old"); }\nfn number() -> i32 { 1 }\n' ;;
+        new) want=1; content='fn old() { panic!("old"); }\nfn number() -> i32 { 1 }\nfn added() { panic!("new"); }\n' ;;
+        whole)
+          want=1; content='fn old() { panic!("old"); }\nfn number() -> i32 { 0 }\n'
+          _qm_conf "$r" 'mandate.rust_panic=block\n' ;;
+      esac
+      _qm_put "$r" src/lib.rs "$content"
+      if [ "$route" = range ]; then
+        _qm_commit "$r" "$scenario" || { t_fail "CRLF range $scenario"; return; }
+        _qm_scan "$r" "$log" --range "$base..HEAD"; rc=$?
+      else
+        _qm_scan "$r" "$log" --staged; rc=$?
+      fi
+      t_expect_rc "$want" "$rc" "$route CRLF $scenario"
+      case "$scenario" in
+        edit) _qm_has "$log" "mandate: PASSED" "$route scans the unrelated edit" ;;
+        new)
+          _qm_has "$log" "src/lib.rs:3" "$route blocks the added panic"
+          _qm_lacks "$log" "src/lib.rs:1" "$route excludes the inherited panic" ;;
+        whole) _qm_has "$log" "src/lib.rs:1" "$route retains EOL-only paths in block mode" ;;
+      esac
+    done
+    gg_rmrepo "$r"
+  done
+}
+
 # _qm_swallow — a new except-pass handler (except_pass + blind_except).
 _QM_SWALLOW='def probe():\n    try:\n        connect()\n    except Exception:\n        pass\n'
 # _qm_narrow_swallow — narrow except-pass (except_pass only, no BLE001).

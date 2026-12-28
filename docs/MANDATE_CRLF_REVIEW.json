@@ -1,0 +1,22 @@
+{
+  "schema_version": 1,
+  "source_commit": "ed079394ee8b2c94beb7ad88f2aed11fcbd82fd7",
+  "hash_normalization": "UTF-8 with LF. The selector spans the function declaration through its closing brace without the trailing newline.",
+  "source_hashes": {
+    "hooks/common/mandate_native.sh": "5387fe66e4953a52cbccc82d6822fea89c8efcd6f45fcbd091aa3fcec42e848d",
+    "hooks/common/mandate_scan.py": "f019aed9694f68b3b6c447221c3789f7dc961c8bbdbdbd0dd95a11628e6ed70b",
+    "tests/32-quality-mandate.t.sh": "f7fc4e46b3012cd6c571fc1cce455fa09c86887642af7e42ea8e9219637c3a71",
+    "tests/run.sh": "8ff8504232463f30c014fd29ac7593f9400905fae5b0c3781279c132fc946ec8"
+  },
+  "rows": [
+    {
+      "selector": "tests/32-quality-mandate.t.sh::t_case_mandate_crlf",
+      "selector_sha256": "6a91dc3185f5972090bf12e332f5c79a90f25aea00f5bef380ebb980ccfac2fd",
+      "reviewer": "codex-winrust-t",
+      "reviewer_type": "independent-agent",
+      "reviewed_utc_date": "2026-12-28",
+      "disposition": "keep",
+      "review_rationale": "The fixture forces raw line endings on all three scanner routes. The new panic on line 3 must block while the inherited one on line 1 stays outside the changed-line policy. The EOL-only control still requires a whole-file block because the name-only list stays unfiltered. Nine assertions failed against 8cdad8d. All 21 passed after the fix with Git 2.56.1.windows.1 and ast-grep 0.51.0. See QA_TOOLING.md."
+    }
+  ]
+}

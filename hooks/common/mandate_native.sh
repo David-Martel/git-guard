@@ -193,7 +193,8 @@ nm_refuse_odd_names() {
 # changed path (a pure rename has no +++ header but stays in scope for BLOCK rules).
 nm_changes() {
   nm_out="$1"; shift
-  nm_diff "$@" > "$nm_tmp/diff" || nm_tool_error git "git diff failed" git diff --cached "$@"
+  # Ignore CRLF conversions only for changed lines. Keep the full block-mode path list.
+  nm_diff --ignore-cr-at-eol "$@" > "$nm_tmp/diff" || nm_tool_error git "git diff failed" git diff --cached "$@"
   nm_diff --name-only -z "$@" > "$nm_tmp/names" || nm_tool_error git "git diff --name-only failed" git diff --cached --name-only "$@"
   nm_refuse_odd_names "$nm_tmp/names"
   awk '
