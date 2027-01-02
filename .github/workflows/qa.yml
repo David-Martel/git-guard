@@ -295,6 +295,10 @@ jobs:
           echo "$RUNNER_TEMP/gitguard-py/bin" >> "$GITHUB_PATH"
 
       - name: git-guard test — comprehensive validation suite
+        # Exercise tests/run.sh isolation on a host with the helper enabled.
+        # The hygiene report fork counter detects a leaked helper invocation.
+        env:
+          GIT_GUARD_PRESERVE_BIN: ${{ runner.temp }}/preserve-target/debug/git-guard-preserve
         run: sh ./bin/git-guard test
 
       - name: validate bundled example rules

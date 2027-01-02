@@ -62,6 +62,8 @@ export CLAUDECODE='' CLAUDE_CODE_ENTRYPOINT='' CODEX_THREAD_ID='' GIT_GUARD_AGEN
 unset GIT_CONFIG_COUNT
 export GIT_GUARD_IDENTITY='' GIT_GUARD_ALLOWED_SIGNERS='' GIT_GUARD_IDENTITY_KEYDIR='' GIT_GUARD_HOST=''
 export GIT_GUARD_IDENTITY_WORKER_BIN='' GIT_GUARD_IDENTITY_WORKER_MODE=''
+# Fixture reports must never inventory the operator's preservation folder.
+export GIT_GUARD_PRESERVE_BIN=''
 
 # Per-suite temp root, cleaned on exit (covers any repo a case forgot to remove).
 GG_T_TMPROOT="$(mktemp -d "${TMPDIR:-/tmp}/git-guard-tests.XXXXXX")"

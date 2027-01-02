@@ -3,12 +3,13 @@
   "source_commit": "2f03b3a0ce40ac1b3c4899d8fe3c148fb4380bbe",
   "hash_normalization": "UTF-8 with LF. Source commit identifies the base. Hashes cover the proposed files. Functions run from the declaration to the first unindented closing brace, no trailing newline. The CI step runs from its indented name to the last nonblank line, no trailing newline.",
   "source_hashes": {
-    ".github/workflows/qa.yml": "6a3d53363c516a2802c70005ca61e031abc9de8cc6755b20b3b0b368d479dfc8",
+    ".github/workflows/qa.yml": "e15c697059dde362a20fbc0ec250d553735bf25088a529a7c0e6cc26ae8fa4fb",
     "hooks/common/hygiene.sh": "9d3031b31655385c87b0bbe15f2b6ac8065f200457509ce3ae8c974253f43d1a",
     "tests/29-hygiene.t.sh": "ceff1d859570557031e3ee6fc2bdcc38d9b3322c9851f0f43e6dd6e4e68b93ec",
     "tools/git-guard-preserve/src/main.rs": "13b16330f1e378bb9e63fee57661a38c68ea1bf5066f8f32d8ff8e867ce66ee9",
     "tools/git-guard-preserve/src/bundle.rs": "4d7b1c7f813e4628336f8fc13458491355965f9c677bc68f6b64154eb8d76427",
-    "tools/git-guard-preserve/tests/contract.rs": "0348022a836932a8a78b230d6b749779573613110b286062562866d64430a768"
+    "tools/git-guard-preserve/tests/contract.rs": "0348022a836932a8a78b230d6b749779573613110b286062562866d64430a768",
+    "tests/run.sh": "9b2ac33ade9af82e4f9eff65e523ade2a76c79df9449c1b0fc65f59a4ae6b158"
   },
   "rows": [
     {
@@ -19,6 +20,15 @@
       "reviewed_utc_date": "2027-01-02",
       "disposition": "keep",
       "review_rationale": "The real helper must report offline inventory. A missing executable must show unknown, so a broken hook cannot be mistaken for an empty folder."
+    },
+    {
+      "selector": ".github/workflows/qa.yml::self-test-native::git-guard test — comprehensive validation suite",
+      "selector_sha256": "80143a7633d2cde65544864adcce1eb952fea4319ce192abdc7f8387b480812f",
+      "reviewer": "codex-audio28",
+      "reviewer_type": "independent-agent",
+      "reviewed_utc_date": "2027-01-02",
+      "disposition": "keep",
+      "review_rationale": "CI exports the built helper and the suite clears the setting before fixtures run. The fork counter detects leakage. The direct offline step exercises both a valid and missing binary."
     },
     {
       "selector": "tests/29-hygiene.t.sh::t_case_hygiene",
