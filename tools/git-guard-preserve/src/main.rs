@@ -6,7 +6,8 @@ use anyhow::{bail, ensure, Context, Result};
 use serde::Serialize;
 use std::{
     collections::BTreeSet,
-    env, fs, io,
+    env, fs,
+    io::{self, Write as _},
     path::{Path, PathBuf},
     process::{Command, ExitCode},
 };
@@ -367,7 +368,11 @@ fn run() -> Result<()> {
             .sum(),
         entries,
     };
-    serde_json::to_writer(io::stdout().lock(), &report)?;
+    let mut output = io::stdout().lock();
+    serde_json::to_writer(&mut output, &report).context("Cannot write preservation receipt")?;
+    output
+        .flush()
+        .context("Cannot flush preservation receipt")?;
     disposition
 }
 

@@ -1052,7 +1052,8 @@ merge whose original tip survives only on the pull request. A commit
 somewhere behind a remote tip, a manual backup, multiple heads, a missing
 sidecar or an unreadable remote cannot authorize removal. Preserve the
 JSON receipt and check the exit code. A failed invocation can leave work
-partly done. Resolve any error before retrying.
+partly done. A failed write or flush of the receipt returns exit code 2.
+It cannot undo a completed deletion. Inventory the folder before retrying.
 
 Use a trusted checkout and verify the SSH or HTTPS destination, including
 any SSH aliases and commands. The helper rejects local paths, file URLs,

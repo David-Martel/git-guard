@@ -317,6 +317,19 @@ fn refuses_local_proof_and_writer_collision() -> Result<()> {
     Ok(())
 }
 
+/// Protects audit receipts against a buffered write failure on exit.
+/// Needs Linux /dev/full and Git. See src/main.rs run.
+#[cfg(target_os = "linux")]
+#[test]
+fn full_output_sink_fails() -> Result<()> {
+    let f = Fixture::new()?;
+    let full = fs::OpenOptions::new().write(true).open("/dev/full")?;
+    let out = f.command().arg("--inventory-only").stdout(full).output()?;
+    assert_eq!(out.status.code(), Some(2));
+    assert!(String::from_utf8(out.stderr)?.contains("receipt"));
+    Ok(())
+}
+
 /// Protects adjacent storage. Detects link traversal under a trusted directory or in its ancestry.
 /// Needs Unix symbolic links and Git. See src/bundle.rs ordinary and `check_directory`.
 #[cfg(unix)]

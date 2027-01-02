@@ -6,9 +6,9 @@
     ".github/workflows/qa.yml": "e15c697059dde362a20fbc0ec250d553735bf25088a529a7c0e6cc26ae8fa4fb",
     "hooks/common/hygiene.sh": "9d3031b31655385c87b0bbe15f2b6ac8065f200457509ce3ae8c974253f43d1a",
     "tests/29-hygiene.t.sh": "ceff1d859570557031e3ee6fc2bdcc38d9b3322c9851f0f43e6dd6e4e68b93ec",
-    "tools/git-guard-preserve/src/main.rs": "9ceee3bc1a102249c063e4c4565fd28c95095970bf5e00e835f8f2a5bf493222",
+    "tools/git-guard-preserve/src/main.rs": "1aca9544a9c539efe6703d4beb3ee7012553cddd999f681ab39897084d1b4c88",
     "tools/git-guard-preserve/src/bundle.rs": "3166a7c0fbb764098ab0c85ff8ce2d1d30aa0edd15e44df0710d4d9611ad1d40",
-    "tools/git-guard-preserve/tests/contract.rs": "f0c23b17cd43263121ca44efe4b7a2edfe6cf255cb69ce72b59396dbd029ab87",
+    "tools/git-guard-preserve/tests/contract.rs": "afc32b83ea3f22a67f2d08c8d1d0ee43b228a0a1877d8a060c32b54648b9f49c",
     "tests/run.sh": "9b2ac33ade9af82e4f9eff65e523ade2a76c79df9449c1b0fc65f59a4ae6b158"
   },
   "rows": [
@@ -56,6 +56,15 @@
       "reviewed_utc_date": "2027-01-02",
       "disposition": "keep",
       "review_rationale": "Checks accepted SSH and HTTPS forms against self, file, ambiguous authorities, encoded logins and numeric hosts without network access."
+    },
+    {
+      "selector": "tools/git-guard-preserve/tests/contract.rs::full_output_sink_fails",
+      "selector_sha256": "f5480ef7ffe01941ecad18e2bb3814248324fe5d4bc1d56de3187dc7ef1ca5f9",
+      "reviewer": "codex-audio28",
+      "reviewer_type": "independent-agent",
+      "reviewed_utc_date": "2027-01-02",
+      "disposition": "keep",
+      "review_rationale": "Linux /dev/full detects silent loss of the buffered report. Require exit 2 and a receipt-specific error."
     },
     {
       "selector": "tools/git-guard-preserve/tests/contract.rs::offline_inventory",
