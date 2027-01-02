@@ -1022,6 +1022,51 @@ when the repo is over a limit, and never fails.
 | `hygiene.syncFetchTimeout` | 60 | seconds allowed for each remote fetch in `sync` |
 | `hygiene.syncDrainTimeout` | 300 | seconds allowed for each repository's drain dry run in `sync` |
 
+**Audit the preservation folder.** The [Rust helper](../tools/git-guard-preserve/src/main.rs)
+counts files and bytes directly under the checkout's named folder in
+`hygiene.preserveDir`. Install it once from the reviewed checkout. For example,
+in a POSIX shell with the default Cargo install location:
+
+```sh
+cargo install --locked --path tools/git-guard-preserve
+export GIT_GUARD_PRESERVE_BIN="${CARGO_HOME:-$HOME/.cargo}/bin/git-guard-preserve"
+sh bin/git-guard hygiene report
+git-guard-preserve --repo "$PWD" --inventory-only
+git-guard-preserve --repo "$PWD"
+```
+
+The [report](../hooks/common/hygiene.sh) uses the configured executable only
+for offline inventory. Automatic hooks do not launch it. An unavailable
+inventory is unknown. The last command audits one repository against a
+fresh advertisement from its origin and prints JSON. It leaves the files in
+place. Check the origin and checkout first, particularly when two checkouts
+share a basename. Use `--directory` with an absolute path to inspect a legacy
+folder. An inventory of one folder excludes siblings and nested folders.
+
+After reviewing the list and checking that no writer is active, running
+`git-guard-preserve --repo "$PWD" --apply` rechecks eligibility. The
+[bundle checks](../tools/git-guard-preserve/src/bundle.rs) require the
+single-tip Git Guard format, matching SHA-256 sidecar and an exact object ID
+advertised on a branch or pull request head. This includes a squash
+merge whose original tip survives only on the pull request. A commit
+somewhere behind a remote tip, a manual backup, multiple heads, a missing
+sidecar or an unreadable remote cannot authorize removal. Preserve the
+JSON receipt and check the exit code. A failed invocation can leave work
+partly done. Resolve any error before retrying.
+
+Use a trusted checkout and verify the SSH or HTTPS destination, including
+any SSH aliases and commands. The helper rejects local paths, file URLs,
+custom upload-pack settings and literal IP addresses. Tags do not count.
+It asks the server again after hashing each candidate. A ref can still move
+after that check. Keep any archive that must survive future remote changes.
+
+Upgrade the [drain writer](../hooks/common/hygiene.sh) before using apply.
+Both hold the same `.git-guard-retention.lock` directory during changes.
+Older writers and manual operations cannot observe that lock. After an
+interruption, confirm the owner has exited before removing an empty lock.
+The [contract tests](../tools/git-guard-preserve/tests/contract.rs) use a
+separate local Git server fixture. See the [review record](PRESERVE_REVIEW.json).
+
 Repo-local values beat global ones (git's own precedence), so a repo with a
 legitimate need sets `git config hygiene.maxWorktrees 6` locally. Anything
 that cannot be measured (no base ref, no `gh`, offline, not GitHub) is

@@ -250,6 +250,22 @@ jobs:
           toolchain: 1.100.1
           components: rustfmt
 
+      - name: Verify the offline preservation report and bundle custody controls
+        # Protects the report from a missing binary or a false zero on error.
+        # Needs a local Git repository and temporary storage. See hooks/common/hygiene.sh.
+        run: |
+          set -eu
+          manifest=tools/git-guard-preserve/Cargo.toml
+          cargo fmt --manifest-path "$manifest" --check
+          export CARGO_TARGET_DIR="$RUNNER_TEMP/preserve-target"
+          cargo test --locked --manifest-path "$manifest" -j 2
+          export GIT_GUARD_PRESERVE_BIN="$CARGO_TARGET_DIR/debug/git-guard-preserve"
+          report=$(sh hooks/common/hygiene.sh report)
+          printf '%s\n' "$report" | grep -F 'preserved bundles: {' | grep -F '"inventory_only":true'
+          export GIT_GUARD_PRESERVE_BIN="$RUNNER_TEMP/absent-preserve-binary"
+          report=$(sh hooks/common/hygiene.sh report)
+          printf '%s\n' "$report" | grep -F 'preserved bundles: unknown'
+
       - name: git-guard doctor
         run: sh ./bin/git-guard doctor
 
