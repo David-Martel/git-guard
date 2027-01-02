@@ -1,5 +1,5 @@
 //! Black-box storage planning with ordinary files of known content, independent of Git.
-use anyhow::Result;
+use anyhow::{Context, Result};
 use serde_json::Value;
 use std::{
     fs::{self, File},
@@ -63,13 +63,17 @@ fn identical_bytes_share_an_archive_key() -> Result<()> {
     assert_eq!(result["unique_bytes"], 6);
     assert_eq!(result["duplicate_bytes"], 3);
     assert_eq!(result["past_grace_bytes"], 3);
-    let objects = &result["objects"];
+    let objects = result.get("objects").context("missing objects")?;
     assert_eq!(objects.as_object().map(serde_json::Map::len), Some(2));
-    let group = &objects["sha256/ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"];
+    let group = objects
+        .get("sha256/ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
+        .context("missing SHA-256 group for abc")?;
     assert_eq!(group["bytes"], 3);
-    let copies = group["copies"]
+    let copies = group
+        .get("copies")
+        .context("missing copies")?
         .as_array()
-        .ok_or_else(|| anyhow::anyhow!("missing copies"))?;
+        .context("copies must be an array")?;
     assert_eq!(copies.len(), 2);
     assert!(copies
         .iter()

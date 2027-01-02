@@ -11,7 +11,7 @@
     "tools/git-guard-preserve/tests/contract.rs": "c3ccc154d1376178e35e11643ecf7b2b40dea4d8b1d2bceb9eb72021a3de8fba",
     "tests/run.sh": "9b2ac33ade9af82e4f9eff65e523ade2a76c79df9449c1b0fc65f59a4ae6b158",
     "tools/git-guard-preserve/src/storage.rs": "2e3b9d6650c104333d9ae342714cc78bef838446fbdf7cee58d22231628134d6",
-    "tools/git-guard-preserve/tests/storage.rs": "9442a853ea167b4fc9ab867e30b470b135251f28a0b5012b747fff9c9f861a6b"
+    "tools/git-guard-preserve/tests/storage.rs": "e8398faf050a8d96a93b0a51988419804b753358d7a1b0a3e3cfeaf9ccabafe1"
   },
   "rows": [
     {
@@ -124,12 +124,12 @@
     },
     {
       "selector": "tools/git-guard-preserve/tests/storage.rs::identical_bytes_share_an_archive_key",
-      "selector_sha256": "6b883c82894e64dc1ff0461b4c24908d8c376dea475de1a8376d326b30267c6b",
+      "selector_sha256": "189581ff50eac7245547bd40da8ec1b01787df0bf3edea4febbde35cfef1e1d1",
       "reviewer": "codex-p1gen9-n6ai",
       "reviewer_type": "independent-agent",
       "reviewed_utc_date": "2027-01-02",
       "disposition": "keep",
-      "review_rationale": "The CLI must group identical bytes from two roots, distinguish equal lengths with different content, report the known SHA-256, and keep old and future-dated files intact."
+      "review_rationale": "The CLI must group identical bytes from two roots, distinguish equal lengths with different content, report the known SHA-256, and keep old and future-dated files intact. Checked lookups retain every assertion and report missing fields."
     },
     {
       "selector": "tools/git-guard-preserve/tests/storage.rs::rejects_mixed_modes_and_overlapping_roots",
