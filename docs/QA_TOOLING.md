@@ -1071,6 +1071,37 @@ interruption, confirm the owner has exited before removing an empty lock.
 The [contract tests](../tools/git-guard-preserve/tests/contract.rs) use a
 separate local Git server fixture. See the [review record](PRESERVE_REVIEW.json).
 
+**Plan archive storage across local roots.** To size one off-device archive
+before copying anything, run the [storage planner](../tools/git-guard-preserve/src/storage.rs)
+from any directory. Give it one or more disjoint, absolute paths on local
+storage. Avoid network mounts and run when writers are idle.
+
+```sh
+git-guard-preserve --storage-plan --root "$HOME/.local/state/git-guard/preserve"
+git-guard-preserve --storage-plan --root /data/preserve --root /data/legacy --grace-days 14
+```
+
+The planner reads regular `*.bundle` files at each root and one directory
+below it, including legacy files without sidecars. It hashes the entire
+content without calling Git, connecting to an origin, copying or deleting
+anything. It refuses overlapping roots, links, missing directories and
+changes detected while reading a file. On exit 2 discard any partial output.
+
+In the [tested JSON report](../tools/git-guard-preserve/tests/storage.rs)
+(`git-guard-storage-plan/v1`), each key under `objects` is one proposed
+`sha256/<full digest>` archive object with its byte length and source paths.
+`bytes` counts logical bytes by path. `unique_bytes` counts each digest once.
+`duplicate_bytes` is the difference. Hard links and filesystem compression
+can make actual disk use smaller. The plan treats different pack encodings
+of the same commits as different content.
+
+`past_grace_bytes` counts paths last modified at least seven full days ago
+by default. A future timestamp gives `age_days: null` and stays within grace.
+Age and matching hashes establish neither that a bundle can be restored nor
+that another machine has a copy. Verify the archive, its prerequisite commits
+and a restore before any separate retention decision. Keep reports private
+because they name local paths.
+
 Repo-local values beat global ones (git's own precedence), so a repo with a
 legitimate need sets `git config hygiene.maxWorktrees 6` locally. Anything
 that cannot be measured (no base ref, no `gh`, offline, not GitHub) is

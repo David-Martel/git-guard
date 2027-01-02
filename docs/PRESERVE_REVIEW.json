@@ -1,15 +1,17 @@
 {
   "schema_version": 1,
-  "source_commit": "2f03b3a0ce40ac1b3c4899d8fe3c148fb4380bbe",
+  "source_commit": "2d118f8c0cef231f9d3196a97bf2ea470db210f7",
   "hash_normalization": "UTF-8 with LF. Source commit identifies the base. Hashes cover the proposed files. Functions run from the declaration to the first unindented closing brace, no trailing newline. The CI step runs from its indented name to the last nonblank line, no trailing newline.",
   "source_hashes": {
     ".github/workflows/qa.yml": "e15c697059dde362a20fbc0ec250d553735bf25088a529a7c0e6cc26ae8fa4fb",
     "hooks/common/hygiene.sh": "9d3031b31655385c87b0bbe15f2b6ac8065f200457509ce3ae8c974253f43d1a",
     "tests/29-hygiene.t.sh": "ceff1d859570557031e3ee6fc2bdcc38d9b3322c9851f0f43e6dd6e4e68b93ec",
-    "tools/git-guard-preserve/src/main.rs": "1aca9544a9c539efe6703d4beb3ee7012553cddd999f681ab39897084d1b4c88",
+    "tools/git-guard-preserve/src/main.rs": "2cd59c7f0495871dcd590a24c0e801312245d1e81e85eb1d073d4fc136e3f7aa",
     "tools/git-guard-preserve/src/bundle.rs": "e1b417ba54d824e10285f939b1a6fb740f1abc1137866003757c54255a425114",
     "tools/git-guard-preserve/tests/contract.rs": "c3ccc154d1376178e35e11643ecf7b2b40dea4d8b1d2bceb9eb72021a3de8fba",
-    "tests/run.sh": "9b2ac33ade9af82e4f9eff65e523ade2a76c79df9449c1b0fc65f59a4ae6b158"
+    "tests/run.sh": "9b2ac33ade9af82e4f9eff65e523ade2a76c79df9449c1b0fc65f59a4ae6b158",
+    "tools/git-guard-preserve/src/storage.rs": "2e3b9d6650c104333d9ae342714cc78bef838446fbdf7cee58d22231628134d6",
+    "tools/git-guard-preserve/tests/storage.rs": "9442a853ea167b4fc9ab867e30b470b135251f28a0b5012b747fff9c9f861a6b"
   },
   "rows": [
     {
@@ -119,6 +121,24 @@
       "reviewed_utc_date": "2027-01-02",
       "disposition": "keep",
       "review_rationale": "Windows prevents sidecar removal after bundle deletion. The receipt still reports the removed bytes and the command fails."
+    },
+    {
+      "selector": "tools/git-guard-preserve/tests/storage.rs::identical_bytes_share_an_archive_key",
+      "selector_sha256": "6b883c82894e64dc1ff0461b4c24908d8c376dea475de1a8376d326b30267c6b",
+      "reviewer": "codex-p1gen9-n6ai",
+      "reviewer_type": "independent-agent",
+      "reviewed_utc_date": "2027-01-02",
+      "disposition": "keep",
+      "review_rationale": "The CLI must group identical bytes from two roots, distinguish equal lengths with different content, report the known SHA-256, and keep old and future-dated files intact."
+    },
+    {
+      "selector": "tools/git-guard-preserve/tests/storage.rs::rejects_mixed_modes_and_overlapping_roots",
+      "selector_sha256": "901e562447bb2921084a404efd3db33b11e78d1e39629fa12c5b022c7f062c25",
+      "reviewer": "codex-p1gen9-n6ai",
+      "reviewer_type": "independent-agent",
+      "reviewed_utc_date": "2027-01-02",
+      "disposition": "keep",
+      "review_rationale": "The empty-root control must succeed. Mixed modes and overlapping roots must fail rather than miscount files or enter cleanup."
     }
   ]
 }

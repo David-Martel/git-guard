@@ -1,6 +1,7 @@
 //! Compare preserved tips with the exact references advertised by origin.
 
 mod bundle;
+mod storage;
 
 use anyhow::{bail, ensure, Context, Result};
 use serde::Serialize;
@@ -296,6 +297,12 @@ struct Report {
 }
 
 fn run() -> Result<()> {
+    if env::args_os()
+        .nth(1)
+        .is_some_and(|arg| arg == "--storage-plan")
+    {
+        return storage::run();
+    }
     let opts = options()?;
     let _lock = (opts.apply && !opts.absent)
         .then(|| RetentionLock::acquire(&opts.directory))
