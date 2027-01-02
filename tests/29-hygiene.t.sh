@@ -605,6 +605,17 @@ EOF
   pe_tip="$(git -C "$r3" rev-parse pe-wt)"
   pe_short="$(git -C "$r3" rev-parse --short "$pe_tip")"
   pe_bundle="$pres3/$(basename "$r3")/pe-wt-$pe_short.bundle"
+  # The Rust cleaner and drain must exclude one another from verification
+  # through deletion. Exercise both deletion paths with a real busy directory.
+  retention_lock="$(dirname "$pe_bundle")/.git-guard-retention.lock"
+  mkdir -p "$retention_lock" || t_fail "fixture: cannot lock preservation"
+  ( cd "$r3" && sh "$hyg" drain --apply >"$log" 2>&1 )
+  if [ -d "$wtp/pe-wt" ] && [ ! -e "$pe_bundle" ] &&
+     git -C "$r3" rev-parse -q --verify refs/heads/pe-br >/dev/null &&
+     grep -q 'PRESERVE FAILED' "$log"; then
+    t_ok "retention lock keeps both the worktree and stale branch"
+  else t_fail "drain used a bundle while retention owned the folder"; fi
+  rmdir "$retention_lock" || t_fail "drain stole the retention lock"
   # A valid unrelated bundle and matching checksum at the expected filename
   # do not protect the branch tip. The replacement must actually carry it.
   if mkdir -p "$(dirname "$pe_bundle")" && git -C "$r3" bundle create "$pe_bundle" main &&
@@ -617,6 +628,7 @@ EOF
   [ ! -d "$wtp/pe-wt" ] && ! git -C "$r3" rev-parse -q --verify refs/heads/pe-br >/dev/null \
     && t_ok "with a writable preserve dir the patch-equivalent work is drained" \
     || t_fail "patch-equivalent work not drained once preservation can succeed"
+  [ ! -e "$retention_lock" ] || t_fail "drain left the retention lock behind"
   if git -C "$r3" bundle list-heads "$pe_bundle" | awk -v tip="$pe_tip" '$1 == tip { found = 1 } END { exit !found }'; then
     t_ok "wrong-tip cache replaced with a bundle advertising the exact drained tip"
   else

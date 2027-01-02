@@ -1,0 +1,124 @@
+{
+  "schema_version": 1,
+  "source_commit": "2f03b3a0ce40ac1b3c4899d8fe3c148fb4380bbe",
+  "hash_normalization": "UTF-8 with LF. Source commit identifies the base. Hashes cover the proposed files. Functions run from the declaration to the first unindented closing brace, no trailing newline. The CI step runs from its indented name to the last nonblank line, no trailing newline.",
+  "source_hashes": {
+    ".github/workflows/qa.yml": "e15c697059dde362a20fbc0ec250d553735bf25088a529a7c0e6cc26ae8fa4fb",
+    "hooks/common/hygiene.sh": "9d3031b31655385c87b0bbe15f2b6ac8065f200457509ce3ae8c974253f43d1a",
+    "tests/29-hygiene.t.sh": "ceff1d859570557031e3ee6fc2bdcc38d9b3322c9851f0f43e6dd6e4e68b93ec",
+    "tools/git-guard-preserve/src/main.rs": "1aca9544a9c539efe6703d4beb3ee7012553cddd999f681ab39897084d1b4c88",
+    "tools/git-guard-preserve/src/bundle.rs": "e1b417ba54d824e10285f939b1a6fb740f1abc1137866003757c54255a425114",
+    "tools/git-guard-preserve/tests/contract.rs": "c3ccc154d1376178e35e11643ecf7b2b40dea4d8b1d2bceb9eb72021a3de8fba",
+    "tests/run.sh": "9b2ac33ade9af82e4f9eff65e523ade2a76c79df9449c1b0fc65f59a4ae6b158"
+  },
+  "rows": [
+    {
+      "selector": ".github/workflows/qa.yml::self-test-native::Verify the offline preservation report and bundle custody controls",
+      "selector_sha256": "0dea7bbe81651372e2c5b8256d2a34ed05bfc6b06e975b9cb7c2ad83a82549cb",
+      "reviewer": "codex-audio28",
+      "reviewer_type": "independent-agent",
+      "reviewed_utc_date": "2027-01-02",
+      "disposition": "keep",
+      "review_rationale": "The real helper must report offline inventory. A missing executable must show unknown, so a broken hook cannot be mistaken for an empty folder."
+    },
+    {
+      "selector": ".github/workflows/qa.yml::self-test-native::git-guard test — comprehensive validation suite",
+      "selector_sha256": "80143a7633d2cde65544864adcce1eb952fea4319ce192abdc7f8387b480812f",
+      "reviewer": "codex-audio28",
+      "reviewer_type": "independent-agent",
+      "reviewed_utc_date": "2027-01-02",
+      "disposition": "keep",
+      "review_rationale": "CI exports the built helper and the suite clears the setting before fixtures run. The fork counter detects leakage. The direct offline step exercises both a valid and missing binary."
+    },
+    {
+      "selector": "tests/29-hygiene.t.sh::t_case_hygiene",
+      "selector_sha256": "2ef238dfaa4a0ca2264e8cb4ca1b054dc9a9a43e72714f9495d94f24cce89d9c",
+      "reviewer": "codex-audio28",
+      "reviewer_type": "independent-agent",
+      "reviewed_utc_date": "2027-01-02",
+      "disposition": "keep",
+      "review_rationale": "Runs the busy-lock and normal drain paths and checks both shallow refusal and complete history."
+    },
+    {
+      "selector": "tests/29-hygiene.t.sh::t_hyg_body",
+      "selector_sha256": "224dcd8c82f18014d602edc6e75303d1226456918cd3a3bed55b2199f7f04de2",
+      "reviewer": "codex-audio28",
+      "reviewer_type": "independent-agent",
+      "reviewed_utc_date": "2027-01-02",
+      "disposition": "keep",
+      "review_rationale": "A held retention lock preserves the checkout and stale branch. The same fixture drains after release and must leave no lock."
+    },
+    {
+      "selector": "tools/git-guard-preserve/src/main.rs::remote_address_forms",
+      "selector_sha256": "98d47a7ccff537a5f6bf6c13c91897faedf96d0e0db0f881a78d60c8b5543869",
+      "reviewer": "codex-audio28",
+      "reviewer_type": "independent-agent",
+      "reviewed_utc_date": "2027-01-02",
+      "disposition": "keep",
+      "review_rationale": "Checks accepted SSH and HTTPS forms against self, file, ambiguous authorities, encoded logins and numeric hosts without network access."
+    },
+    {
+      "selector": "tools/git-guard-preserve/tests/contract.rs::full_output_sink_fails",
+      "selector_sha256": "f5480ef7ffe01941ecad18e2bb3814248324fe5d4bc1d56de3187dc7ef1ca5f9",
+      "reviewer": "codex-audio28",
+      "reviewer_type": "independent-agent",
+      "reviewed_utc_date": "2027-01-02",
+      "disposition": "keep",
+      "review_rationale": "Linux /dev/full detects silent loss of the buffered report. Require exit 2 and a receipt-specific error."
+    },
+    {
+      "selector": "tools/git-guard-preserve/tests/contract.rs::offline_inventory",
+      "selector_sha256": "1c44b3d01b677cba8f2b43732c6720d0af5271e7a8c22f76b0f47cd1c8dd24b0",
+      "reviewer": "codex-audio28",
+      "reviewer_type": "independent-agent",
+      "reviewed_utc_date": "2027-01-02",
+      "disposition": "keep",
+      "review_rationale": "Direct files count without recursion or network access. Invalid combinations and a missing explicit folder must fail."
+    },
+    {
+      "selector": "tools/git-guard-preserve/tests/contract.rs::withdrawn_head_keeps_archive",
+      "selector_sha256": "5b48c40d53b04c9e7185711919aebe231109923e8f9ffc8eba226ed73d06904e",
+      "reviewer": "codex-audio28",
+      "reviewer_type": "independent-agent",
+      "reviewed_utc_date": "2027-01-02",
+      "disposition": "keep",
+      "review_rationale": "A PR ref withdrawn before the second advertisement leaves both files and reports zero removed bytes despite initial eligibility."
+    },
+    {
+      "selector": "tools/git-guard-preserve/tests/contract.rs::exact_origin_tip_only",
+      "selector_sha256": "dfedcadf68b47016379fb8b895d213d436af0cded762432b0803a21254162ff8",
+      "reviewer": "codex-audio28",
+      "reviewer_type": "independent-agent",
+      "reviewed_utc_date": "2027-01-02",
+      "disposition": "keep",
+      "review_rationale": "A separate bare fixture admits two exact tips. The test checks dry run, four advertisements, unknown and mixed heads, stale, damaged and tag-only cases."
+    },
+    {
+      "selector": "tools/git-guard-preserve/tests/contract.rs::refuses_local_proof_and_writer_collision",
+      "selector_sha256": "ae8cf074f343ecfa2a87df35b36a6a7c94ebda59b7dfde8c23380bbed0575de9",
+      "reviewer": "codex-audio28",
+      "reviewer_type": "independent-agent",
+      "reviewed_utc_date": "2027-01-02",
+      "disposition": "keep",
+      "review_rationale": "Held directory lock, local routes, rewritten URL and custom transport cannot authorize deletion."
+    },
+    {
+      "selector": "tools/git-guard-preserve/tests/contract.rs::ignore_file_links_and_refuse_directory_links",
+      "selector_sha256": "8ae4f322e4c6e1600a8a160af6dfc38b059216e186eec91f48f030ae2dfd0043",
+      "reviewer": "codex-audio28",
+      "reviewer_type": "independent-agent",
+      "reviewed_utc_date": "2027-01-02",
+      "disposition": "keep",
+      "review_rationale": "Reject all four spellings of a linked folder while admitting the corresponding ordinary paths. A dangling ancestor must refuse inventory and apply before contacting the valid fixture origin."
+    },
+    {
+      "selector": "tools/git-guard-preserve/tests/contract.rs::locked_sidecar_preserves_receipt",
+      "selector_sha256": "d2df9d60b6e41ff9f5f27436397f4dc4be1bb91c0a0c29be45884fda56ef2a68",
+      "reviewer": "codex-audio28",
+      "reviewer_type": "independent-agent",
+      "reviewed_utc_date": "2027-01-02",
+      "disposition": "keep",
+      "review_rationale": "Windows prevents sidecar removal after bundle deletion. The receipt still reports the removed bytes and the command fails."
+    }
+  ]
+}

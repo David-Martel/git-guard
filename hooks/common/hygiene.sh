@@ -682,6 +682,17 @@ hyg_report() {
   echo "git-guard hygiene report: $_top"
   echo "  mode:              $(hyg_mode)"
   echo "  base ref:          ${HYG_BASE:-<unknown: merged test skipped>} (as of the last fetch)"
+  # Only an explicit report consults the optional Rust inventory. No remote
+  # lookups or preservation decisions in this path or in automatic hooks.
+  if [ -n "${GIT_GUARD_PRESERVE_BIN:-}" ]; then
+    if _inventory="$("$GIT_GUARD_PRESERVE_BIN" --repo "$_top" --inventory-only)" && [ -n "$_inventory" ]; then
+      printf '  preserved bundles: %s\n' "$_inventory"
+    else
+      echo "  preserved bundles: unknown (inventory failed)"
+    fi
+  else
+    echo "  preserved bundles: not measured (set GIT_GUARD_PRESERVE_BIN)"
+  fi
   echo "  linked worktrees:  $HYG_WT_N (limit hygiene.maxWorktrees=$HYG_MAX_WT)"
   if [ -n "$HYG_WT_LIST" ]; then
     printf '%s\n' "$HYG_WT_LIST" | awk -F '\t' 'NF { printf "    %s  (%s%s)\n", $2, ($3 == "-" ? "detached" : $3), ($5 == "-" ? "" : ", locked: " $5) }'
@@ -789,6 +800,25 @@ hyg_bundle_has_tip() {
     awk -v tip="$2" '("x" $1) == ("x" tip) { found = 1 } END { exit !found }'
 }
 
+# Serialize bundle use with git-guard-preserve --apply through the last ref
+# removal. Take this in the parent shell, never inside command substitution.
+hyg_lock_preservation() {
+  [ -z "$HYG_PRESERVE_FOLDER" ] || return 0
+  [ -n "$_top" ] || return 1
+  if [ "$(git rev-parse --is-shallow-repository 2>/dev/null)" != false ]; then
+    hyg_say "git-guard hygiene: cannot preserve with shallow history or an inconclusive history check; use a complete clone"
+    return 1
+  fi
+  _root="$(git config --get hygiene.preserveDir 2>/dev/null)" || [ "$?" = 1 ] || return 1
+  [ -n "$_root" ] || _root="${XDG_STATE_HOME:-$HOME/.local/state}/git-guard/preserve"
+  _folder="$_root/$(basename "$_top")"
+  mkdir -p "$_folder" 2>/dev/null || return 1
+  _folder="$(cd "$_folder" && pwd -P)" || return 1
+  mkdir "$_folder/.git-guard-retention.lock" 2>/dev/null || return 1
+  HYG_PRESERVE_FOLDER="$_folder"
+  trap 'rmdir "$HYG_PRESERVE_FOLDER/.git-guard-retention.lock" 2>/dev/null; rm -rf "$HYG_TMP"' EXIT
+}
+
 # hyg_preserve NAME TIP — preserve TIP as a verified bundle and print its path.
 # `git bundle create <file> <raw-sha>` refuses ("empty bundle"), so TIP is
 # pinned to a temporary ref, the ref is bundled (minus BASE when that leaves
@@ -802,18 +832,15 @@ hyg_preserve() {
     hyg_say "git-guard hygiene: cannot preserve $1 with shallow history or an inconclusive history check; use a complete clone"
     return 1
   fi
-  _dir="$(git config --get hygiene.preserveDir 2>/dev/null || true)"
-  [ -n "$_dir" ] || _dir="${XDG_STATE_HOME:-$HOME/.local/state}/git-guard/preserve"
-  _repo="$(basename "$(git rev-parse --show-toplevel 2>/dev/null)")"
+  [ -n "${HYG_PRESERVE_FOLDER:-}" ] && [ -d "$HYG_PRESERVE_FOLDER/.git-guard-retention.lock" ] || return 1
   # Git Bash can rewrite a standalone slash for a native Windows executable.
   _slug="$(printf '%s' "$1" | sed 's#/#-#g')" || return 1
   _short="$(git rev-parse --short "$2" 2>/dev/null)" || return 1
-  _out="$_dir/$_repo/$_slug-$_short.bundle"
+  _out="$HYG_PRESERVE_FOLDER/$_slug-$_short.bundle"
   if [ -f "$_out" ] && [ -f "$_out.sha256" ] && hyg_bundle_has_tip "$_out" "$2" &&
      [ "$(hyg_sha256 "$_out")" = "$(awk '{print $1}' "$_out.sha256")" ]; then
     printf '%s' "$_out"; return 0
   fi
-  mkdir -p "$_dir/$_repo" 2>/dev/null || return 1
   _tmpref="refs/git-guard-preserve/$_slug"
   git update-ref "$_tmpref" "$2" 2>/dev/null || return 1
   _ok=0
@@ -841,7 +868,9 @@ hyg_delete_branch() {
   _b=""
   if [ "$3" != "ancestor" ]; then
     _b="${4:-}"
-    if [ -z "$_b" ]; then _b="$(hyg_preserve "$1" "$2")" || return 1; fi
+    if [ -z "$_b" ]; then
+      hyg_lock_preservation && _b="$(hyg_preserve "$1" "$2")" || return 1
+    fi
   fi
   hyg_test_pause delete
   # A same-tip checkout, rebase or bisect does not move the ref, so the
@@ -1037,6 +1066,7 @@ hyg_drain() {
   [ -z "${GIT_GUARD_HYGIENE_TEST_HOOK:-}" ] || HYG_USE_WT_CACHE=0
   _top="$HYG_TOPLEVEL"
   [ -n "$_top" ] || _top="$(git rev-parse --show-toplevel 2>/dev/null || true)"
+  HYG_PRESERVE_FOLDER=""
   echo "git-guard hygiene drain ($([ "$_apply" = "1" ] && echo apply || echo dry-run)$([ "$_unatt" = "1" ] && echo ", unattended")): $_top"
   echo "  (merge state is judged from refs as of the last fetch; run git fetch --prune first)"
   [ -n "$HYG_BASE" ] || echo "  base ref unknown (no <remote>/HEAD, no hygiene.baseRef): nothing is provably merged; skipping."
@@ -1111,7 +1141,7 @@ hyg_drain() {
     # this item entirely if preservation fails.
     _bundle=""
     if [ "$_how" != "ancestor" ]; then
-      if ! _bundle="$(hyg_preserve "${_br:-detached-$(basename "$_path")}" "$_head")"; then
+      if ! hyg_lock_preservation || ! _bundle="$(hyg_preserve "${_br:-detached-$(basename "$_path")}" "$_head")"; then
         echo "  keep   $_path  (PRESERVE FAILED: bundle not written; nothing removed)"; continue
       fi
     fi
@@ -1179,7 +1209,7 @@ hyg_drain() {
     if [ -z "$_how" ]; then
       # Upstream gone, commits unique: preserve, never delete.
       if [ "$_apply" = "1" ]; then
-        if _b="$(hyg_preserve "$_br" "$_tip")"; then echo "  keep   branch $_br  (unique commits, upstream $_why; bundle: $_b; owner decides)"
+        if hyg_lock_preservation && _b="$(hyg_preserve "$_br" "$_tip")"; then echo "  keep   branch $_br  (unique commits, upstream $_why; bundle: $_b; owner decides)"
         else echo "  keep   branch $_br  (unique commits, upstream $_why; PRESERVE FAILED)"; fi
       else
         echo "  keep   branch $_br  (unique commits, upstream $_why; --apply writes a bundle, never deletes)"
