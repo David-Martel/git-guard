@@ -68,8 +68,11 @@ pub fn directory_exists(dir: &Path) -> Result<bool> {
             && !dir.components().any(|c| c == Component::ParentDir),
         "Require an absolute non-root preserve directory without .."
     );
+    // A terminal slash or /. can cause lstat to follow the last link.
+    // Rebuild lexically, without canonicalizing through any link.
+    let normalized: PathBuf = dir.components().collect();
     let mut exists = true;
-    for ancestor in dir.ancestors() {
+    for ancestor in normalized.ancestors() {
         let meta = match ancestor.symlink_metadata() {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound && ancestor.parent().is_some() => {
                 exists = false;

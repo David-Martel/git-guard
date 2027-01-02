@@ -343,6 +343,14 @@ fn ignore_file_links_and_refuse_directory_links() -> Result<()> {
     assert_eq!(f.run(&["--inventory-only"], true)?["bundles"], 0);
     let alias = f.repo.join("alias");
     symlink(f.dir.parent().context("base")?, &alias)?;
+    let alias_text = alias.to_str().context("alias")?;
+    for suffix in ["", "/", "/.", "//./"] {
+        let spelling = format!("{alias_text}{suffix}");
+        f.run(&["--inventory-only", "--directory", &spelling], false)?;
+        let plain = format!("{}{suffix}", f.dir.display());
+        let count = f.run(&["--inventory-only", "--directory", &plain], true)?;
+        assert_eq!(count["bundles"], 0);
+    }
     f.run(
         &[
             "--inventory-only",

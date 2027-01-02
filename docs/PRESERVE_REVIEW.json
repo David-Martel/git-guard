@@ -7,8 +7,8 @@
     "hooks/common/hygiene.sh": "9d3031b31655385c87b0bbe15f2b6ac8065f200457509ce3ae8c974253f43d1a",
     "tests/29-hygiene.t.sh": "ceff1d859570557031e3ee6fc2bdcc38d9b3322c9851f0f43e6dd6e4e68b93ec",
     "tools/git-guard-preserve/src/main.rs": "1aca9544a9c539efe6703d4beb3ee7012553cddd999f681ab39897084d1b4c88",
-    "tools/git-guard-preserve/src/bundle.rs": "3166a7c0fbb764098ab0c85ff8ce2d1d30aa0edd15e44df0710d4d9611ad1d40",
-    "tools/git-guard-preserve/tests/contract.rs": "afc32b83ea3f22a67f2d08c8d1d0ee43b228a0a1877d8a060c32b54648b9f49c",
+    "tools/git-guard-preserve/src/bundle.rs": "e1b417ba54d824e10285f939b1a6fb740f1abc1137866003757c54255a425114",
+    "tools/git-guard-preserve/tests/contract.rs": "c3ccc154d1376178e35e11643ecf7b2b40dea4d8b1d2bceb9eb72021a3de8fba",
     "tests/run.sh": "9b2ac33ade9af82e4f9eff65e523ade2a76c79df9449c1b0fc65f59a4ae6b158"
   },
   "rows": [
@@ -104,12 +104,12 @@
     },
     {
       "selector": "tools/git-guard-preserve/tests/contract.rs::ignore_file_links_and_refuse_directory_links",
-      "selector_sha256": "320b6ec9c6c7df6c30e18cbf6b2fe20b3ca7c170003e028a66e340edcfa47637",
+      "selector_sha256": "8ae4f322e4c6e1600a8a160af6dfc38b059216e186eec91f48f030ae2dfd0043",
       "reviewer": "codex-audio28",
       "reviewer_type": "independent-agent",
       "reviewed_utc_date": "2027-01-02",
       "disposition": "keep",
-      "review_rationale": "Unix symbolic links cannot extend the inventory. A dangling ancestor must refuse inventory and apply before contacting the valid fixture origin."
+      "review_rationale": "Reject all four spellings of a linked folder while admitting the corresponding ordinary paths. A dangling ancestor must refuse inventory and apply before contacting the valid fixture origin."
     },
     {
       "selector": "tools/git-guard-preserve/tests/contract.rs::locked_sidecar_preserves_receipt",
