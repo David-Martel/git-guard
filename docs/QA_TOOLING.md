@@ -1056,7 +1056,10 @@ partly done. Resolve any error before retrying.
 
 Use a trusted checkout and verify the SSH or HTTPS destination, including
 any SSH aliases and commands. The helper rejects local paths, file URLs,
-custom upload-pack settings and literal IP addresses. Tags do not count.
+custom upload-pack settings, encoded authorities and literal IP addresses.
+Only plain login names are accepted. A missing default folder counts as empty
+only after the tool checks the existing directories above it. A dangling link
+or an unreadable ancestor makes the inventory unavailable. Tags do not count.
 It asks the server again after hashing each candidate. A ref can still move
 after that check. Keep any archive that must survive future remote changes.
 

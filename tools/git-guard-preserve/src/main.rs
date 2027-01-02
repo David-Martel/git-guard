@@ -111,14 +111,8 @@ fn options() -> Result<Options> {
         Some(path) => path,
         None => default_directory(&repo)?,
     };
-    let absent = default
-        && directory.is_absolute()
-        && directory
-            .symlink_metadata()
-            .is_err_and(|e| e.kind() == io::ErrorKind::NotFound);
-    if !absent {
-        bundle::check_directory(&directory)?;
-    }
+    let absent = !bundle::directory_exists(&directory)?;
+    ensure!(default || !absent, "Missing explicit preserve directory");
     if apply && !default {
         let configured = default_directory(&repo)?;
         bundle::check_directory(&configured)?;
@@ -148,9 +142,21 @@ fn server_url(url: &str) -> bool {
     else {
         return false;
     };
-    let host_port = authority
-        .rsplit_once('@')
-        .map_or(authority, |(_, host)| host);
+    // Only accept a plain login. Git may decode an escaped separator before
+    // splitting an SSH URL, which would change the server being checked.
+    let host_port = if let Some((login, server)) = authority.split_once('@') {
+        if url.starts_with("git@")
+            || login.is_empty()
+            || !login
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+        {
+            return false;
+        }
+        server
+    } else {
+        authority
+    };
     let host = if let Some((host, port)) = host_port.split_once(':') {
         if !port.parse::<u16>().is_ok_and(|port| port > 0) {
             return false;
@@ -164,7 +170,12 @@ fn server_url(url: &str) -> bool {
         && !path.starts_with(':')
         && !url.contains(['\\', '\n', '\r', ' ', '\t'])
         && host != "localhost"
-        && host.bytes().any(|b| b.is_ascii_alphabetic())
+        && host.split('.').any(|label| {
+            label.bytes().any(|b| b.is_ascii_alphabetic())
+                && !label
+                    .strip_prefix("0x")
+                    .is_some_and(|n| n.bytes().all(|b| b.is_ascii_hexdigit()))
+        })
         && host.split('.').all(|label| {
             !label.is_empty()
                 && !label.starts_with('-')
@@ -199,6 +210,11 @@ fn remote_address_forms() {
         "C:/repo",
         "file:///repo",
         "git@localhost:repo",
+        "ssh://user%2Fname@fixture.invalid/repo",
+        "https://user?alias@fixture.invalid/repo",
+        "ssh://user@name@fixture.invalid/repo",
+        "git@folder/item@fixture.invalid:repo",
+        "ssh://0x7f000001/repo",
         "https://127.1/repo",
         "ssh://git@127.0.0.1/repo",
         "ssh://[::1]/repo",

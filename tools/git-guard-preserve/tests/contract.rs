@@ -338,5 +338,20 @@ fn ignore_file_links_and_refuse_directory_links() -> Result<()> {
         ],
         false,
     )?;
+    // A missing default leaf is empty only when the existing prefix is trusted.
+    let retained = f.bundle("retained", Some("refs/heads/retained"), None)?;
+    f.server()?;
+    let broken = f.repo.join("broken");
+    symlink(f.repo.join("unavailable"), &broken)?;
+    f.git(&[
+        "config",
+        "hygiene.preserveDir",
+        broken.join("nested").to_str().context("path")?,
+    ])?;
+    f.run(&["--inventory-only"], false)?;
+    f.run(&["--apply"], false)?;
+    assert!(!f.repo.join("../queries").exists());
+    assert!(retained.is_file());
+    assert!(!f.repo.join("unavailable").exists());
     Ok(())
 }

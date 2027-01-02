@@ -56,22 +56,33 @@ pub fn link(meta: &Metadata) -> bool {
 }
 
 pub fn check_directory(dir: &Path) -> Result<()> {
+    ensure!(directory_exists(dir)?, "Missing preserve directory");
+    Ok(())
+}
+
+/// A missing leaf must not conceal a linked or unreadable ancestor.
+pub fn directory_exists(dir: &Path) -> Result<bool> {
     ensure!(
         dir.is_absolute()
             && dir.parent().is_some()
             && !dir.components().any(|c| c == Component::ParentDir),
         "Require an absolute non-root preserve directory without .."
     );
+    let mut exists = true;
     for ancestor in dir.ancestors() {
-        let meta = ancestor
-            .symlink_metadata()
-            .context("Cannot inspect preserve directory")?;
+        let meta = match ancestor.symlink_metadata() {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound && ancestor.parent().is_some() => {
+                exists = false;
+                continue;
+            }
+            result => result.context("Cannot inspect preserve directory")?,
+        };
         ensure!(
             meta.is_dir() && !link(&meta),
             "Linked or invalid preserve directory"
         );
     }
-    Ok(())
+    Ok(exists)
 }
 
 fn ordinary(path: &Path) -> Result<Stamp> {

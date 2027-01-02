@@ -6,9 +6,9 @@
     ".github/workflows/qa.yml": "e15c697059dde362a20fbc0ec250d553735bf25088a529a7c0e6cc26ae8fa4fb",
     "hooks/common/hygiene.sh": "9d3031b31655385c87b0bbe15f2b6ac8065f200457509ce3ae8c974253f43d1a",
     "tests/29-hygiene.t.sh": "ceff1d859570557031e3ee6fc2bdcc38d9b3322c9851f0f43e6dd6e4e68b93ec",
-    "tools/git-guard-preserve/src/main.rs": "13b16330f1e378bb9e63fee57661a38c68ea1bf5066f8f32d8ff8e867ce66ee9",
-    "tools/git-guard-preserve/src/bundle.rs": "4d7b1c7f813e4628336f8fc13458491355965f9c677bc68f6b64154eb8d76427",
-    "tools/git-guard-preserve/tests/contract.rs": "0348022a836932a8a78b230d6b749779573613110b286062562866d64430a768",
+    "tools/git-guard-preserve/src/main.rs": "9ceee3bc1a102249c063e4c4565fd28c95095970bf5e00e835f8f2a5bf493222",
+    "tools/git-guard-preserve/src/bundle.rs": "3166a7c0fbb764098ab0c85ff8ce2d1d30aa0edd15e44df0710d4d9611ad1d40",
+    "tools/git-guard-preserve/tests/contract.rs": "f0c23b17cd43263121ca44efe4b7a2edfe6cf255cb69ce72b59396dbd029ab87",
     "tests/run.sh": "9b2ac33ade9af82e4f9eff65e523ade2a76c79df9449c1b0fc65f59a4ae6b158"
   },
   "rows": [
@@ -50,12 +50,12 @@
     },
     {
       "selector": "tools/git-guard-preserve/src/main.rs::remote_address_forms",
-      "selector_sha256": "e25e68d2e52640686541f3e3f0e8aa4cdf58bf1ea082153013750ef9204a043c",
+      "selector_sha256": "98d47a7ccff537a5f6bf6c13c91897faedf96d0e0db0f881a78d60c8b5543869",
       "reviewer": "codex-audio28",
       "reviewer_type": "independent-agent",
       "reviewed_utc_date": "2027-01-02",
       "disposition": "keep",
-      "review_rationale": "Checks accepted SSH and HTTPS forms against self, file and malformed routes without network access."
+      "review_rationale": "Checks accepted SSH and HTTPS forms against self, file, ambiguous authorities, encoded logins and numeric hosts without network access."
     },
     {
       "selector": "tools/git-guard-preserve/tests/contract.rs::offline_inventory",
@@ -95,12 +95,12 @@
     },
     {
       "selector": "tools/git-guard-preserve/tests/contract.rs::ignore_file_links_and_refuse_directory_links",
-      "selector_sha256": "21ae460324bab01a6681ed269d7e96710b89d7049d317ae7a6e4595a3fd294ef",
+      "selector_sha256": "320b6ec9c6c7df6c30e18cbf6b2fe20b3ca7c170003e028a66e340edcfa47637",
       "reviewer": "codex-audio28",
       "reviewer_type": "independent-agent",
       "reviewed_utc_date": "2027-01-02",
       "disposition": "keep",
-      "review_rationale": "Unix symbolic links cannot extend the inventory beyond the chosen folder."
+      "review_rationale": "Unix symbolic links cannot extend the inventory. A dangling ancestor must refuse inventory and apply before contacting the valid fixture origin."
     },
     {
       "selector": "tools/git-guard-preserve/tests/contract.rs::locked_sidecar_preserves_receipt",
